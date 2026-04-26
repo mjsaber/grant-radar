@@ -4,7 +4,7 @@ title: Deer Wiki Index
 created: 2026-04-26
 updated: 2026-04-26
 status: active
-source_ids: [S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14]
+source_ids: [S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15]
 tags: [index, grant, nanomedicine]
 ---
 
@@ -16,6 +16,7 @@ Start here:
 
 - [[raw-sources]] — immutable source inventory.
 - [[topics/grant-strategy]] — reusable proposal logic and positioning.
+- [[topics/eligibility-and-funder-fit]] — PI eligibility, NIH ESI, NSF CAREER, and SBIR/STTR route checks.
 - [[topics/nanocapsule-platform]] — core technical platform synthesis.
 - [[topics/cns-delivery]] — BBB/CNS delivery evidence and proposals.
 - [[topics/staged-release-regeneration]] — timed release as the unifying grant thesis.
@@ -42,6 +43,10 @@ Start here:
 - [[sources/S13-sanofi-inext-rcika-liver-cancer]] — Sanofi iNext pre-proposal for RCIKA-guided liver cancer nanocarriers.
 - [[sources/S14-uricase-catalase-gout]] — uricase-catalase nanocapsules for chronic gout.
 
+### Eligibility Profiles
+
+- [[sources/S15-eligibility-profile]] — user-provided UCLA adjunct/PI-eligible profile for academic and startup grant-route screening.
+
 ## Topics
 
 - [[topics/nanocapsule-platform]] — in situ polymerization, tunable shells, release control, cargo protection.
@@ -50,6 +55,7 @@ Start here:
 - [[topics/vml-muscle-regeneration]] — volumetric muscle loss, MuSCs, scaffolds, cytokine/growth-factor schedules.
 - [[topics/spinal-cord-injury-strategy]] — staged IL-10/BDNF systemic SCI strategy.
 - [[topics/precision-nanomedicine-screening]] — RCIKA as predictive design infrastructure.
+- [[topics/eligibility-and-funder-fit]] — academic NIH/NSF eligibility and separate startup/SBIR-STTR path modeling.
 - [[topics/grant-strategy]] — reusable narrative architecture, preliminary-data map, and proposal risks.
 
 ## Entities
@@ -67,3 +73,4 @@ Start here:
 - Which source-backed preliminary figures can be reused legally and strategically in each proposal?
 - Which claims require updated literature since the proposal drafts include future/pending or pre-publication references?
 - Which disease indication best balances mechanistic fit, available preliminary data, and funder theme alignment?
+- Which high-priority ideas should be routed through UCLA academic submissions versus a separate SBIR/STTR startup path?

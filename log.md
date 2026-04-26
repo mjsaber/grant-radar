@@ -33,3 +33,9 @@ tags: [log]
 
 - User reorganized the project into a standalone `deer-wiki` repository with wiki files at the repo root.
 - Updated schema/index language to treat the repository root as the wiki root.
+
+## [2026-04-26] ingest | Eligibility profile and route gating
+
+- Added user-provided eligibility profile as S15 in [[sources/S15-eligibility-profile]].
+- Added [[topics/eligibility-and-funder-fit]] for NIH ESI, NSF CAREER, and SBIR/STTR route checks.
+- Updated [[raw-sources]], [[index]], [[topics/grant-strategy]], [[entities/di-wu]], and [[entities/ucla]] with S15 links.

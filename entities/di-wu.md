@@ -4,8 +4,8 @@ title: Di Wu
 created: 2026-04-26
 updated: 2026-04-26
 status: active
-source_ids: [S01, S02, S03, S04, S05, S07, S08, S09, S13]
-tags: [person, pi, nanomedicine]
+source_ids: [S01, S02, S03, S04, S05, S07, S08, S09, S13, S15]
+tags: [person, pi, nanomedicine, eligibility]
 ---
 
 # Di Wu
@@ -18,6 +18,7 @@ Recurring lead or co-lead across nanocapsule platform publications, regenerative
 
 - Publications: S01, S02, S03, S04, S05.
 - Proposal assets: S07, S08, S09, S13.
+- Eligibility profile: S15.
 
 ## Expertise Themes
 
@@ -33,3 +34,4 @@ Recurring lead or co-lead across nanocapsule platform publications, regenerative
 - [[topics/cns-delivery]]
 - [[topics/staged-release-regeneration]]
 - [[topics/precision-nanomedicine-screening]]
+- [[topics/eligibility-and-funder-fit]]

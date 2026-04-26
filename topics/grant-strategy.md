@@ -4,8 +4,8 @@ title: Grant Strategy
 created: 2026-04-26
 updated: 2026-04-26
 status: active
-source_ids: [S01, S02, S03, S04, S05, S07, S08, S09, S10, S13, S14]
-tags: [grant-strategy, proposal, positioning]
+source_ids: [S01, S02, S03, S04, S05, S07, S08, S09, S10, S13, S14, S15]
+tags: [grant-strategy, proposal, positioning, eligibility]
 ---
 
 # Grant Strategy
@@ -44,6 +44,14 @@ tags: [grant-strategy, proposal, positioning]
 - Turn timing into measurable criteria: onset, duration, exposure, biomarker response, functional endpoint.
 - Treat published papers as preliminary data and proposals as reusable argument templates, not definitive evidence.
 - Put risks into the aims as tests, not as afterthoughts.
+- Run eligibility gating early: UCLA academic PI status, possible NIH ESI status, NSF CAREER appointment rules, and SBIR/STTR company/PI-role requirements are separate checks.
+
+## Eligibility Gating
+
+- Use [[topics/eligibility-and-funder-fit]] and [[sources/S15-eligibility-profile]] before ranking mechanisms.
+- NIH/NSF academic submissions can be considered where UCLA PI eligibility and the solicitation align.
+- NSF CAREER should be treated as likely ineligible for an adjunct appointment unless tenure-track-equivalent evidence exists.
+- SBIR/STTR should be scored as a parallel startup route requiring qualified small-business applicant and project-PI role checks.
 
 ## Useful Aim Templates
 

@@ -32,10 +32,12 @@ Excluded from ingest: `.DS_Store`
 | S12 | PDF proposal | `~/Dropbox/Find a grant/previous proposal/R01_Chen(MPI)_5.7.17.pdf` | [[sources/S12-hiv-cns-bnab-ro1]] |
 | S13 | DOCX pre-proposal | `~/Dropbox/Find a grant/previous proposal/University of California Los Angeles_2025-2026_Sanofi_iNext_NA_pre-proposal_WU_DI.docx` | [[sources/S13-sanofi-inext-rcika-liver-cancer]] |
 | S14 | DOCX proposal | `~/Dropbox/Find a grant/previous proposal/uricase.docx` | [[sources/S14-uricase-catalase-gout]] |
+| S15 | User-provided profile | `user-provided eligibility profile, 2026-04-26 task prompt` | [[sources/S15-eligibility-profile]] |
 
 ## Initial Corpus Shape
 
 - 5 Di Wu publication PDFs.
 - 1 keyword DOCX.
 - 8 previous proposal / concept documents.
-- Dominant themes: [[topics/nanocapsule-platform]], [[topics/cns-delivery]], [[topics/staged-release-regeneration]], [[topics/vml-muscle-regeneration]], [[topics/precision-nanomedicine-screening]], and [[topics/grant-strategy]].
+- 1 user-provided eligibility profile.
+- Dominant themes: [[topics/nanocapsule-platform]], [[topics/cns-delivery]], [[topics/staged-release-regeneration]], [[topics/vml-muscle-regeneration]], [[topics/precision-nanomedicine-screening]], [[topics/eligibility-and-funder-fit]], and [[topics/grant-strategy]].
