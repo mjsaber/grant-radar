@@ -1,10 +1,10 @@
 # Deer Wiki Maintenance Schema
 
-Scope: this file governs all Markdown files in this repository.
+Scope: this file governs all Markdown files under `deer-wiki/`.
 
 ## Purpose
 
-This repository is an LLM-maintained grant-development wiki built from the immutable raw sources in `~/Dropbox/Find a grant`. It follows the Karpathy LLM Wiki pattern: raw sources remain the source of truth, while the wiki is a persistent, interlinked synthesis layer that compounds over time.
+`deer-wiki/` is an LLM-maintained grant-development wiki built from the immutable raw sources in `~/Dropbox/Find a grant`. It follows the Karpathy LLM Wiki pattern: raw sources remain the source of truth, while the wiki is a persistent, interlinked synthesis layer that compounds over time.
 
 ## Directory Roles
 

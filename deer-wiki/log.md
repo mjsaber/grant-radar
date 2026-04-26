@@ -39,3 +39,9 @@ tags: [log]
 - Added user-provided eligibility profile as S15 in [[sources/S15-eligibility-profile]].
 - Added [[topics/eligibility-and-funder-fit]] for NIH ESI, NSF CAREER, and SBIR/STTR route checks.
 - Updated [[raw-sources]], [[index]], [[topics/grant-strategy]], [[entities/di-wu]], and [[entities/ucla]] with S15 links.
+
+## [2026-04-26] maintenance | Keep `deer-wiki` wiki-only
+
+- Moved the git repository root to the parent `grant-radar/` directory.
+- Moved non-wiki design docs out of `deer-wiki/` to `grant-radar/docs/`.
+- Updated wiki schema/index language so `deer-wiki/` is treated as a wiki subdirectory, not the project root.

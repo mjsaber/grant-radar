@@ -10,7 +10,7 @@ tags: [index, grant, nanomedicine]
 
 # Deer Wiki Index
 
-This repository is a grant-development wiki centered on programmable nanocapsules, CNS delivery, staged biologic release, regenerative medicine, and precision nanomedicine screening.
+`deer-wiki/` is a grant-development wiki centered on programmable nanocapsules, CNS delivery, staged biologic release, regenerative medicine, and precision nanomedicine screening.
 
 Start here:
 

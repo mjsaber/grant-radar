@@ -41,11 +41,11 @@ Out of scope for the MVP:
 
 The MVP should derive a structured `ResearchProfile` from the wiki:
 
-- Research themes from topic pages such as [[topics/nanocapsule-platform]], [[topics/cns-delivery]], [[topics/staged-release-regeneration]], [[topics/vml-muscle-regeneration]], [[topics/spinal-cord-injury-strategy]], and [[topics/precision-nanomedicine-screening]].
+- Research themes from topic pages such as [[deer-wiki/topics/nanocapsule-platform]], [[deer-wiki/topics/cns-delivery]], [[deer-wiki/topics/staged-release-regeneration]], [[deer-wiki/topics/vml-muscle-regeneration]], [[deer-wiki/topics/spinal-cord-injury-strategy]], and [[deer-wiki/topics/precision-nanomedicine-screening]].
 - Publications and proposal assets from source pages S01-S14.
-- Keyword inventory from [[sources/S06-keywords]].
-- Eligibility constraints from [[sources/S15-eligibility-profile]] and [[topics/eligibility-and-funder-fit]].
-- Grant strategy preferences from [[topics/grant-strategy]].
+- Keyword inventory from [[deer-wiki/sources/S06-keywords]].
+- Eligibility constraints from [[deer-wiki/sources/S15-eligibility-profile]] and [[deer-wiki/topics/eligibility-and-funder-fit]].
+- Grant strategy preferences from [[deer-wiki/topics/grant-strategy]].
 
 The profile should include both positive and negative signals:
 
