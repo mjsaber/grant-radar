@@ -1,6 +1,11 @@
 from grant_radar.config import AppPaths
 from grant_radar.db import connect
-from grant_radar.models import EligibilityRule, RawRecord
+from grant_radar.models import EligibilityRule, RawRecord, ResearchProfile
+from grant_radar.profiles import (
+    ProfileNotFoundError,
+    profile_from_row,
+    profile_json_columns,
+)
 
 
 class RawRecordRepository:
@@ -280,3 +285,131 @@ class EligibilityRuleRepository:
             )
             for row in rows
         ]
+
+
+class ResearchProfileRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert(self, profile: ResearchProfile) -> str:
+        columns = profile_json_columns(profile)
+        with connect(self.paths) as connection:
+            existing = connection.execute(
+                """
+                select
+                    profile_id,
+                    generated_at,
+                    wiki_commit,
+                    generator_version,
+                    topic_terms_json,
+                    query_families_json,
+                    source_refs_json,
+                    embedding_refs_json,
+                    academic_track_json,
+                    startup_track_json,
+                    eligibility_refs_json,
+                    negative_filters_json
+                from research_profiles
+                where wiki_commit = ? and generator_version = ?
+                """,
+                (profile.wiki_commit, profile.generator_version),
+            ).fetchone()
+            if existing is not None:
+                existing_profile = profile_from_row(existing)
+                if existing_profile != profile:
+                    raise ValueError(
+                        "existing research profile differs for wiki_commit and "
+                        "generator_version"
+                    )
+                return existing_profile.profile_id
+
+            connection.execute(
+                """
+                insert into research_profiles (
+                    profile_id,
+                    generated_at,
+                    wiki_commit,
+                    generator_version,
+                    topic_terms_json,
+                    query_families_json,
+                    source_refs_json,
+                    embedding_refs_json,
+                    academic_track_json,
+                    startup_track_json,
+                    eligibility_refs_json,
+                    negative_filters_json
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    profile.profile_id,
+                    profile.generated_at,
+                    profile.wiki_commit,
+                    profile.generator_version,
+                    columns["topic_terms_json"],
+                    columns["query_families_json"],
+                    columns["source_refs_json"],
+                    columns["embedding_refs_json"],
+                    columns["academic_track_json"],
+                    columns["startup_track_json"],
+                    columns["eligibility_refs_json"],
+                    columns["negative_filters_json"],
+                ),
+            )
+        return profile.profile_id
+
+    def exists(self) -> bool:
+        with connect(self.paths) as connection:
+            row = connection.execute("select 1 from research_profiles limit 1").fetchone()
+        return row is not None
+
+    def get_by_id(self, profile_id: str) -> ResearchProfile:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select
+                    profile_id,
+                    generated_at,
+                    wiki_commit,
+                    generator_version,
+                    topic_terms_json,
+                    query_families_json,
+                    source_refs_json,
+                    embedding_refs_json,
+                    academic_track_json,
+                    startup_track_json,
+                    eligibility_refs_json,
+                    negative_filters_json
+                from research_profiles
+                where profile_id = ?
+                """,
+                (profile_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"research profile not found: {profile_id}")
+        return profile_from_row(row)
+
+    def get_latest(self) -> ResearchProfile:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select
+                    profile_id,
+                    generated_at,
+                    wiki_commit,
+                    generator_version,
+                    topic_terms_json,
+                    query_families_json,
+                    source_refs_json,
+                    embedding_refs_json,
+                    academic_track_json,
+                    startup_track_json,
+                    eligibility_refs_json,
+                    negative_filters_json
+                from research_profiles
+                order by generated_at desc, profile_id desc
+                limit 1
+                """
+            ).fetchone()
+        if row is None:
+            raise ProfileNotFoundError("no research profile found")
+        return profile_from_row(row)

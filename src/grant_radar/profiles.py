@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from grant_radar.config import AppPaths
 from grant_radar.models import ResearchProfile
 
 
@@ -81,3 +82,49 @@ def load_research_profile_json(profile_path: Path) -> ResearchProfile:
     if not isinstance(payload, dict):
         raise ValueError("profile JSON must be an object")
     return profile_from_dict(payload)
+
+
+def stable_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def profile_json_columns(profile: ResearchProfile) -> dict[str, str]:
+    return {
+        "topic_terms_json": stable_json(list(profile.topic_terms)),
+        "query_families_json": stable_json(list(profile.query_families)),
+        "source_refs_json": stable_json(list(profile.source_refs)),
+        "embedding_refs_json": stable_json(list(profile.embedding_refs)),
+        "academic_track_json": stable_json(profile.academic_track),
+        "startup_track_json": stable_json(profile.startup_track),
+        "eligibility_refs_json": stable_json(list(profile.eligibility_refs)),
+        "negative_filters_json": stable_json(list(profile.negative_filters)),
+    }
+
+
+def profile_from_row(row: tuple[Any, ...]) -> ResearchProfile:
+    return ResearchProfile(
+        profile_id=row[0],
+        generated_at=row[1],
+        wiki_commit=row[2],
+        generator_version=row[3],
+        topic_terms=tuple(json.loads(row[4])),
+        query_families=tuple(json.loads(row[5])),
+        source_refs=tuple(json.loads(row[6])),
+        embedding_refs=tuple(json.loads(row[7])),
+        academic_track=json.loads(row[8]),
+        startup_track=json.loads(row[9]),
+        eligibility_refs=tuple(json.loads(row[10])),
+        negative_filters=tuple(json.loads(row[11])),
+    )
+
+
+def require_research_profile(paths: AppPaths) -> ResearchProfile:
+    from grant_radar.repositories import ResearchProfileRepository
+
+    try:
+        return ResearchProfileRepository(paths).get_latest()
+    except ProfileNotFoundError as error:
+        raise ProfileNotFoundError(
+            "No research profile found. Run profile import with a generated profile "
+            "JSON before running Grant Radar workflow."
+        ) from error
