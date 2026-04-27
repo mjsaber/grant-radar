@@ -53,6 +53,15 @@ class ResearchProfileModelTests(unittest.TestCase):
 
         self.assertIn("missing required profile field: wiki_commit", str(error.exception))
 
+    def test_profile_from_dict_rejects_non_string_identity_fields(self):
+        payload = dict(VALID_PROFILE)
+        payload["profile_id"] = 123
+
+        with self.assertRaises(ValueError) as error:
+            profile_from_dict(payload)
+
+        self.assertIn("profile_id must be a non-empty string", str(error.exception))
+
     def test_profile_from_dict_rejects_invalid_generated_at(self):
         payload = dict(VALID_PROFILE)
         payload["generated_at"] = "not-a-timestamp"
@@ -83,6 +92,35 @@ class ResearchProfileModelTests(unittest.TestCase):
 
         self.assertEqual(profile.profile_id, "deer-profile-2026-04-26")
 
+    def test_load_research_profile_json_rejects_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text("{not-json", encoding="utf-8")
+
+            with self.assertRaises(ValueError) as error:
+                load_research_profile_json(profile_path)
+
+        self.assertIn("invalid profile JSON", str(error.exception))
+
+    def test_load_research_profile_json_rejects_non_object_payload(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text("[]", encoding="utf-8")
+
+            with self.assertRaises(ValueError) as error:
+                load_research_profile_json(profile_path)
+
+        self.assertIn("profile JSON must be an object", str(error.exception))
+
+    def test_load_research_profile_json_wraps_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "missing.json"
+
+            with self.assertRaises(ValueError) as error:
+                load_research_profile_json(profile_path)
+
+        self.assertIn("profile JSON not found", str(error.exception))
+
 
 class ResearchProfileRepositoryTests(unittest.TestCase):
     def test_repository_upserts_and_reads_profile(self):
@@ -110,6 +148,22 @@ class ResearchProfileRepositoryTests(unittest.TestCase):
             second_id = repository.upsert(profile)
 
         self.assertEqual(first_id, second_id)
+
+    def test_repository_reimport_same_content_ignores_generated_at_and_profile_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            repository = ResearchProfileRepository(paths)
+            original = profile_from_dict(VALID_PROFILE)
+            rerun_payload = dict(VALID_PROFILE)
+            rerun_payload["profile_id"] = "rerun-profile-id"
+            rerun_payload["generated_at"] = "2026-04-27T12:00:00Z"
+
+            original_id = repository.upsert(original)
+            rerun_id = repository.upsert(profile_from_dict(rerun_payload))
+
+        self.assertEqual(original_id, "deer-profile-2026-04-26")
+        self.assertEqual(rerun_id, "deer-profile-2026-04-26")
 
     def test_repository_rejects_changed_profile_for_same_commit_and_generator(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -155,6 +209,26 @@ class ResearchProfileRepositoryTests(unittest.TestCase):
                 require_research_profile(paths)
 
         self.assertIn("Run profile import", str(error.exception))
+
+    def test_require_research_profile_raises_clear_error_when_database_uninitialized(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+
+            with self.assertRaises(ProfileNotFoundError) as error:
+                require_research_profile(paths)
+
+        self.assertIn("Run profile import", str(error.exception))
+
+    def test_repository_exists_reports_profile_presence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            repository = ResearchProfileRepository(paths)
+
+            self.assertFalse(repository.exists())
+            repository.upsert(profile_from_dict(VALID_PROFILE))
+
+            self.assertTrue(repository.exists())
 
     def test_require_research_profile_returns_latest_profile(self):
         with tempfile.TemporaryDirectory() as tmpdir:

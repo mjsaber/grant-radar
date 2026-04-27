@@ -65,6 +65,7 @@ The repository serializes list/dict fields into the existing `*_json` columns.
 
 - If `(wiki_commit, generator_version)` already exists with identical content, it is idempotent.
 - If `(wiki_commit, generator_version)` already exists with different content, it raises an error. The builder must change `generator_version` or `profile_id` when profile-generation behavior changes.
+- For idempotency, generated profile content excludes `profile_id` and `generated_at`. A repeated builder run with the same `wiki_commit`, same `generator_version`, and same business fields returns the existing `profile_id`.
 - `get_by_id(profile_id)` returns one profile or raises `KeyError`.
 - `get_latest()` returns the most recently generated profile or raises `ProfileNotFoundError`.
 - `exists()` returns `True` if at least one profile is stored.
@@ -85,6 +86,7 @@ The storage CLI may expose:
 - `profile check --repo-root <path>`: exits 0 and prints the latest `profile_id` when present; exits nonzero with a clear message when missing.
 
 The CLI is a convenience layer over the repository. It does not generate the profile.
+The CLI may initialize storage schema and seed deterministic storage defaults before import/check; the workflow-facing guard remains read-only.
 
 ## Error Handling
 
@@ -93,6 +95,8 @@ The CLI is a convenience layer over the repository. It does not generate the pro
 - Invalid `generated_at` timestamps produce a clear validation error.
 - Duplicate `(wiki_commit, generator_version)` with different content raises an error rather than overwriting history.
 - Missing profile for workflow use raises `ProfileNotFoundError`.
+- Missing profile for workflow use raises `ProfileNotFoundError` even if the database has not been initialized yet.
+- CLI import conflicts print a clear stderr message and return nonzero without a Python traceback.
 
 ## Testing Criteria
 

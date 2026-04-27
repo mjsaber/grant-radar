@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -54,15 +55,23 @@ def dict_field(value: Any, field_name: str) -> dict[str, Any]:
     return value
 
 
+def non_empty_string(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return value
+
+
 def profile_from_dict(payload: dict[str, Any]) -> ResearchProfile:
     for field_name in REQUIRED_PROFILE_FIELDS:
         require_field(payload, field_name)
 
     return ResearchProfile(
-        profile_id=str(payload["profile_id"]),
-        generated_at=str(payload["generated_at"]),
-        wiki_commit=str(payload["wiki_commit"]),
-        generator_version=str(payload["generator_version"]),
+        profile_id=non_empty_string(payload["profile_id"], "profile_id"),
+        generated_at=non_empty_string(payload["generated_at"], "generated_at"),
+        wiki_commit=non_empty_string(payload["wiki_commit"], "wiki_commit"),
+        generator_version=non_empty_string(
+            payload["generator_version"], "generator_version"
+        ),
         topic_terms=tuple_of_strings(payload["topic_terms"], "topic_terms"),
         query_families=tuple_of_dicts(payload["query_families"], "query_families"),
         source_refs=tuple_of_strings(payload["source_refs"], "source_refs"),
@@ -77,6 +86,8 @@ def profile_from_dict(payload: dict[str, Any]) -> ResearchProfile:
 def load_research_profile_json(profile_path: Path) -> ResearchProfile:
     try:
         payload = json.loads(profile_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ValueError(f"profile JSON not found: {profile_path}") from error
     except json.JSONDecodeError as error:
         raise ValueError(f"invalid profile JSON: {profile_path}") from error
     if not isinstance(payload, dict):
@@ -101,6 +112,23 @@ def profile_json_columns(profile: ResearchProfile) -> dict[str, str]:
     }
 
 
+def profile_content_signature(profile: ResearchProfile) -> str:
+    return stable_json(
+        {
+            "wiki_commit": profile.wiki_commit,
+            "generator_version": profile.generator_version,
+            "topic_terms": list(profile.topic_terms),
+            "query_families": list(profile.query_families),
+            "source_refs": list(profile.source_refs),
+            "embedding_refs": list(profile.embedding_refs),
+            "academic_track": profile.academic_track,
+            "startup_track": profile.startup_track,
+            "eligibility_refs": list(profile.eligibility_refs),
+            "negative_filters": list(profile.negative_filters),
+        }
+    )
+
+
 def profile_from_row(row: tuple[Any, ...]) -> ResearchProfile:
     return ResearchProfile(
         profile_id=row[0],
@@ -123,7 +151,7 @@ def require_research_profile(paths: AppPaths) -> ResearchProfile:
 
     try:
         return ResearchProfileRepository(paths).get_latest()
-    except ProfileNotFoundError as error:
+    except (ProfileNotFoundError, sqlite3.OperationalError) as error:
         raise ProfileNotFoundError(
             "No research profile found. Run profile import with a generated profile "
             "JSON before running Grant Radar workflow."

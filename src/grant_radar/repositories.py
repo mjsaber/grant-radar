@@ -3,6 +3,7 @@ from grant_radar.db import connect
 from grant_radar.models import EligibilityRule, RawRecord, ResearchProfile
 from grant_radar.profiles import (
     ProfileNotFoundError,
+    profile_content_signature,
     profile_from_row,
     profile_json_columns,
 )
@@ -316,7 +317,9 @@ class ResearchProfileRepository:
             ).fetchone()
             if existing is not None:
                 existing_profile = profile_from_row(existing)
-                if existing_profile != profile:
+                if profile_content_signature(existing_profile) != profile_content_signature(
+                    profile
+                ):
                     raise ValueError(
                         "existing research profile differs for wiki_commit and "
                         "generator_version"

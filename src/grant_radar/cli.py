@@ -10,6 +10,12 @@ from grant_radar.repositories import ResearchProfileRepository
 from grant_radar.score_weights_seed import seed_default_score_weights
 
 
+def initialize_storage(paths: AppPaths) -> None:
+    initialize_database(paths)
+    seed_default_score_weights(paths)
+    seed_default_eligibility_rules(paths)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grant-radar")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -36,20 +42,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "init-storage":
         paths = AppPaths.from_repo_root(Path(args.repo_root))
-        initialize_database(paths)
-        seed_default_score_weights(paths)
-        seed_default_eligibility_rules(paths)
+        initialize_storage(paths)
         print(f"initialized {paths.database_path}")
         return 0
 
     if args.command == "profile":
         paths = AppPaths.from_repo_root(Path(args.repo_root))
-        initialize_database(paths)
+        initialize_storage(paths)
         repository = ResearchProfileRepository(paths)
 
         if args.profile_command == "import":
-            profile = load_research_profile_json(Path(args.profile_json))
-            profile_id = repository.upsert(profile)
+            try:
+                profile = load_research_profile_json(Path(args.profile_json))
+                profile_id = repository.upsert(profile)
+            except ValueError as error:
+                print(str(error), file=sys.stderr)
+                return 1
             print(f"imported {profile_id}")
             return 0
 

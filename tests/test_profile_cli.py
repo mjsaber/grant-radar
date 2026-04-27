@@ -101,3 +101,52 @@ class ProfileCliTests(unittest.TestCase):
         self.assertIn("imported deer-profile-2026-04-26", import_result.stdout)
         self.assertEqual(check_result.returncode, 0, check_result.stderr)
         self.assertIn("deer-profile-2026-04-26", check_result.stdout)
+
+    def test_profile_import_reports_conflicting_profile_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            first_profile_path = Path(tmpdir) / "profile.json"
+            first_profile_path.write_text(json.dumps(VALID_PROFILE), encoding="utf-8")
+            changed = dict(VALID_PROFILE)
+            changed["topic_terms"] = ["different"]
+            changed_profile_path = Path(tmpdir) / "changed-profile.json"
+            changed_profile_path.write_text(json.dumps(changed), encoding="utf-8")
+
+            first_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--profile-json",
+                    str(first_profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+            conflict_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--profile-json",
+                    str(changed_profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertEqual(first_result.returncode, 0, first_result.stderr)
+        self.assertNotEqual(conflict_result.returncode, 0)
+        self.assertIn("existing research profile differs", conflict_result.stderr)
+        self.assertNotIn("Traceback", conflict_result.stderr)

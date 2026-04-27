@@ -333,6 +333,22 @@ class ResearchProfileRepositoryTests(unittest.TestCase):
 
         self.assertEqual(first_id, second_id)
 
+    def test_repository_reimport_same_content_ignores_generated_at_and_profile_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            repository = ResearchProfileRepository(paths)
+            original = profile_from_dict(VALID_PROFILE)
+            rerun_payload = dict(VALID_PROFILE)
+            rerun_payload["profile_id"] = "rerun-profile-id"
+            rerun_payload["generated_at"] = "2026-04-27T12:00:00Z"
+
+            original_id = repository.upsert(original)
+            rerun_id = repository.upsert(profile_from_dict(rerun_payload))
+
+        self.assertEqual(original_id, "deer-profile-2026-04-26")
+        self.assertEqual(rerun_id, "deer-profile-2026-04-26")
+
     def test_repository_rejects_changed_profile_for_same_commit_and_generator(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = AppPaths.from_repo_root(Path(tmpdir))
@@ -372,6 +388,15 @@ class ResearchProfileRepositoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = AppPaths.from_repo_root(Path(tmpdir))
             initialize_database(paths)
+
+            with self.assertRaises(ProfileNotFoundError) as error:
+                require_research_profile(paths)
+
+        self.assertIn("Run profile import", str(error.exception))
+
+    def test_require_research_profile_raises_clear_error_when_database_uninitialized(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
 
             with self.assertRaises(ProfileNotFoundError) as error:
                 require_research_profile(paths)
@@ -827,3 +852,13 @@ git commit -m "feat: add profile import cli"
 - Deferred intentionally: LLM calls, wikilink crawling, prompt design, embeddings, and workflow auto-generation.
 - Placeholder scan: no `TBD`, `TODO`, `FIXME`, empty implementation steps, or unspecified test expectations remain.
 - Type consistency: `ResearchProfile`, `ResearchProfileRepository`, `ProfileNotFoundError`, `profile_from_dict`, `load_research_profile_json`, and `require_research_profile` names are consistent across tasks.
+
+## Claude Code Review Disposition
+
+Accepted changes from implementation review:
+
+- `require_research_profile` returns `ProfileNotFoundError` with the profile-import instruction even when the database has not been initialized.
+- Repository idempotency compares generated business content and ignores `profile_id` / `generated_at` for repeated runs with the same `wiki_commit` and `generator_version`.
+- CLI import conflicts are reported on stderr without traceback.
+- Profile JSON loading wraps missing files and invalid/non-object JSON into clear `ValueError` messages.
+- `ResearchProfileRepository.exists()` and profile input validation sad paths are covered by tests.

@@ -113,11 +113,11 @@ class ResearchProfile:
 
     def __post_init__(self) -> None:
         validate_utc_timestamp(self.generated_at)
-        if not self.profile_id:
+        if not isinstance(self.profile_id, str) or not self.profile_id:
             raise ValueError("profile_id is required")
-        if not self.wiki_commit:
+        if not isinstance(self.wiki_commit, str) or not self.wiki_commit:
             raise ValueError("wiki_commit is required")
-        if not self.generator_version:
+        if not isinstance(self.generator_version, str) or not self.generator_version:
             raise ValueError("generator_version is required")
         if not self.source_refs:
             raise ValueError("at least one source_ref is required")
