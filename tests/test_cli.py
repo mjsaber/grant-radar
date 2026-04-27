@@ -238,3 +238,187 @@ class CliTests(unittest.TestCase):
         self.assertIn("cns_delivery", result.stdout)
         self.assertIn("dry run", result.stdout.lower())
         self.assertEqual(raw_count, 0)
+
+    def test_live_fetch_dry_run_reports_sources_without_raw_writes(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-27",
+            "generated_at": "2026-04-27T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanomedicine"],
+            "query_families": [
+                {
+                    "name": "nanomedicine_translation",
+                    "terms": ["nanomedicine", "drug delivery"],
+                    "source_refs": ["deer-wiki/topics/nanocapsule-platform.md"],
+                }
+            ],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {},
+            "startup_track": {},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            import_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "live-opportunities",
+                    "fetch",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--sources",
+                    "grants_gov,nih_guide",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            raw_dir = Path(tmpdir) / ".grant-radar" / "test" / "raw"
+
+        self.assertEqual(import_result.returncode, 0, import_result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Live opportunities dry run", result.stdout)
+        self.assertIn("sources=grants_gov,nih_guide", result.stdout)
+        self.assertFalse(raw_dir.exists())
+
+    def test_live_fetch_requires_profile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "live-opportunities",
+                    "fetch",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Run profile import", result.stderr)
+
+    def test_live_fetch_rejects_unknown_source(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-27",
+            "generated_at": "2026-04-27T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanomedicine"],
+            "query_families": [],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {},
+            "startup_track": {},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "live-opportunities",
+                    "fetch",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--sources",
+                    "unknown",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown live opportunity source: unknown", result.stderr)
+
+    def test_live_fetch_rejects_prod_environment_before_profile_or_network(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "live-opportunities",
+                    "fetch",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production live opportunity fetches are disabled", result.stderr)
+        self.assertNotIn("Run profile import", result.stderr)

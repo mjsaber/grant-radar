@@ -5,6 +5,7 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
+from grant_radar.live_opportunities import DEFAULT_LIVE_SOURCES, run_live_opportunity_fetch
 from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
 from grant_radar.profiles import ProfileNotFoundError, load_research_profile_json
 from grant_radar.repositories import ResearchProfileRepository
@@ -57,6 +58,19 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_nih.add_argument("--page-size", type=int, default=500)
     fetch_nih.add_argument("--dry-run", action="store_true")
 
+    live_opportunities = subparsers.add_parser("live-opportunities")
+    live_subparsers = live_opportunities.add_subparsers(
+        dest="live_opportunities_command", required=True
+    )
+
+    live_fetch = live_subparsers.add_parser("fetch")
+    live_fetch.add_argument("--repo-root", required=True)
+    live_fetch.add_argument("--env", choices=("test", "prod"), default="test")
+    live_fetch.add_argument("--sources", default=",".join(DEFAULT_LIVE_SOURCES))
+    live_fetch.add_argument("--max-pages", type=int, default=1)
+    live_fetch.add_argument("--page-size", type=int, default=25)
+    live_fetch.add_argument("--dry-run", action="store_true")
+
     return parser
 
 
@@ -68,6 +82,13 @@ def parse_fiscal_years(value: str) -> tuple[int, ...]:
     if not years:
         raise ValueError("at least one fiscal year is required")
     return years
+
+
+def parse_sources(value: str) -> tuple[str, ...]:
+    sources = tuple(part.strip() for part in value.split(",") if part.strip())
+    if not sources:
+        raise ValueError("at least one source is required")
+    return sources
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,6 +180,48 @@ def main(argv: list[str] | None = None) -> int:
                 print("planned query families: " + ", ".join(summary.query_family_names))
             if summary.query_families_skipped:
                 print("skipped query families: " + ", ".join(summary.query_families_skipped))
+            if summary.errors:
+                for error in summary.errors:
+                    print(error, file=sys.stderr)
+                return 1
+            return 0
+
+    if args.command == "live-opportunities":
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
+        initialize_storage(paths)
+
+        if args.live_opportunities_command == "fetch":
+            if args.env == "prod":
+                print(
+                    "production live opportunity fetches are disabled during test phase",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                sources = parse_sources(args.sources)
+                summary = run_live_opportunity_fetch(
+                    paths,
+                    sources=sources,
+                    max_pages=args.max_pages,
+                    page_size=args.page_size,
+                    dry_run=args.dry_run,
+                )
+            except (ValueError, ProfileNotFoundError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+
+            mode = "dry run" if args.dry_run else "fetch"
+            print(
+                f"Live opportunities {mode}: profile={summary.profile_id} "
+                f"sources={','.join(summary.sources_planned)} "
+                f"sources_fetched={summary.sources_fetched} "
+                f"items={summary.items_seen} "
+                f"raw_records={summary.raw_records_written} "
+                f"parsed={summary.opportunities_parsed} "
+                f"partial={summary.opportunities_partial} "
+                f"parse_errors={summary.parse_errors} "
+                f"groups={summary.groups_assigned}"
+            )
             if summary.errors:
                 for error in summary.errors:
                     print(error, file=sys.stderr)
