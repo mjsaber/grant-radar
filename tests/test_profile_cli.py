@@ -1,0 +1,103 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+VALID_PROFILE = {
+    "profile_id": "deer-profile-2026-04-26",
+    "generated_at": "2026-04-26T12:00:00Z",
+    "wiki_commit": "abc123",
+    "generator_version": "profile-builder:v1",
+    "topic_terms": ["nanocapsule", "CNS delivery"],
+    "query_families": [],
+    "source_refs": ["deer-wiki/index.md"],
+    "embedding_refs": [],
+    "academic_track": {"agencies": ["NIH", "NSF"]},
+    "startup_track": {"mechanisms": ["SBIR", "STTR"]},
+    "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+    "negative_filters": [],
+}
+
+
+class ProfileCliTests(unittest.TestCase):
+    def test_profile_check_fails_before_import(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "init-storage",
+                    "--repo-root",
+                    tmpdir,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "check",
+                    "--repo-root",
+                    tmpdir,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No research profile found", result.stderr)
+
+    def test_profile_import_then_check_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(VALID_PROFILE), encoding="utf-8")
+            import_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+            check_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "check",
+                    "--repo-root",
+                    tmpdir,
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertEqual(import_result.returncode, 0, import_result.stderr)
+        self.assertIn("imported deer-profile-2026-04-26", import_result.stdout)
+        self.assertEqual(check_result.returncode, 0, check_result.stderr)
+        self.assertIn("deer-profile-2026-04-26", check_result.stdout)
