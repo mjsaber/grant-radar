@@ -18,8 +18,10 @@
 - Create `src/grant_radar/db.py` for SQLite connection and schema initialization.
 - Create `src/grant_radar/schema.sql` for canonical database tables.
 - Create `src/grant_radar/models.py` for dataclass records used by repositories.
+- Create `src/grant_radar/time_utils.py` for strict UTC timestamp validation.
 - Create `src/grant_radar/raw_store.py` for immutable raw payload file writes and hashing.
 - Create `src/grant_radar/repositories.py` for upsert/read operations.
+- Create `src/grant_radar/score_weights_seed.py` for initial active score-weight version seeding.
 - Create `tests/test_db_schema.py` for schema integrity tests.
 - Create `tests/test_raw_store.py` for raw payload hashing and immutability tests.
 - Create `tests/test_repositories.py` for repository insert/read behavior.
@@ -45,10 +47,11 @@ This plan implements storage primitives required before connectors, scoring, and
 
 Design constraints enforced in this storage plan:
 
-- Raw payloads are immutable audit records.
+- Raw payloads are immutable byte-level audit records with content type and file bytes matching the stored SHA-256.
 - Parsed award and opportunity rows are versioned by `parsed_fields_hash` and `parser_version` so source drift does not overwrite history.
 - Eligibility rules are versioned by `(rule_id, rule_version)` so historical scores remain explainable.
 - Score weights are versioned and passed into score calculations instead of hardcoded.
+- The active score-weight version is seeded during storage initialization.
 - Real-world NIH/NSF optional fields are nullable; parse completeness is explicit via `parse_status` and `parse_notes`.
 
 The schema deliberately does not implement connectors, embeddings, scoring algorithms, or the web dashboard. `feed_status` and `user_preferences` are minimal persistence tables for later workflow/dashboard plans; this plan does not implement their business logic.
@@ -1589,12 +1592,24 @@ Accepted changes from external plan review:
 - Make raw payload file paths content-addressed by SHA-256 instead of date-addressed.
 - Add CLI idempotency coverage.
 
+Accepted changes from Claude Code implementation review:
+
+- Store raw payloads as bytes plus `content_type`, not JSON-only objects, so RSS/XML and HTML source payloads remain byte-for-byte auditable.
+- Ensure `content_sha256` is computed from the exact bytes written to disk.
+- Seed the initial active score-weight version during `init-storage`.
+- Add schema constraints for a single active score-weight version and a single current award/opportunity snapshot.
+- Close SQLite connections after each repository/database context.
+- Make `RawRecordRepository.upsert` update parse metadata for the same fetched source record.
+- Reject same-version eligibility rule content changes, forcing a `rule_version` bump for explainability.
+- Validate UTC timestamps, controlled statuses, score-weight sums, and non-empty eligibility match dimensions.
+
 Clarified scope decisions:
 
 - `feed_status` and `user_preferences` are included as minimal tables, but connector health logic and preference-learning behavior are deferred to workflow/dashboard plans.
 - `funding_paths.supporting_award_ids_json`, `match_dossiers.matched_funding_paths_json`, and `match_dossiers.matched_deer_sources_json` remain JSON in this storage MVP. Normalized join tables can be added when query patterns require them.
 - `match_dossiers.track` remains deliberate. It represents the user's route (`academic` vs `startup`), not the source opportunity identity, so one opportunity can be scored separately under different strategic tracks.
-- Score-weight CRUD beyond the `ScoreWeights` dataclass and `score_weight_versions` table is deferred to the scoring-engine plan.
+- Score-weight CRUD beyond the default seed and `score_weight_versions` table is deferred to the scoring-engine plan.
+- Live-opportunity and historical-award repository methods that manage `is_current` transitions are deferred to connector plans; the storage layer now enforces only one current row.
 
 ## Self-Review Checklist
 

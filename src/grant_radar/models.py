@@ -1,4 +1,12 @@
 from dataclasses import dataclass
+from typing import Literal
+
+from grant_radar.time_utils import validate_utc_timestamp
+
+
+SourceStatus = Literal["fetched", "parsed", "partial", "parse_error"]
+Track = Literal["academic", "startup"]
+RuleSeverity = Literal["caveat", "block_apply_now", "hard_block"]
 
 
 @dataclass(frozen=True)
@@ -11,8 +19,15 @@ class RawRecord:
     raw_payload_path: str
     parsed_fields_hash: str | None
     parser_version: str | None
-    source_status: str
+    source_status: SourceStatus
     content_sha256: str
+
+    def __post_init__(self) -> None:
+        validate_utc_timestamp(self.fetched_at)
+        if self.source_status not in ("fetched", "parsed", "partial", "parse_error"):
+            raise ValueError(f"invalid source_status: {self.source_status}")
+        if not self.official_url.startswith(("http://", "https://")):
+            raise ValueError(f"official_url must be an HTTP URL: {self.official_url}")
 
 
 @dataclass(frozen=True)
@@ -23,6 +38,17 @@ class ScoreWeights:
     eligibility_mechanism_weight: float
     strategic_value_weight: float
     deadline_effort_weight: float
+
+    def __post_init__(self) -> None:
+        total = (
+            self.scientific_fit_weight
+            + self.historical_precedent_weight
+            + self.eligibility_mechanism_weight
+            + self.strategic_value_weight
+            + self.deadline_effort_weight
+        )
+        if abs(total - 1.0) > 0.000001:
+            raise ValueError(f"score weights must sum to 1.0, got {total}")
 
 
 @dataclass(frozen=True)
@@ -50,11 +76,21 @@ class ScoreBreakdown:
 class EligibilityRule:
     rule_id: str
     rule_version: str
-    track: str
+    track: Track
     agencies: tuple[str, ...]
     mechanisms: tuple[str, ...]
     condition: str
     outcome: str
-    severity: str
+    severity: RuleSeverity
     official_policy_url: str
     manual_confirmation_required: bool
+
+    def __post_init__(self) -> None:
+        if self.track not in ("academic", "startup"):
+            raise ValueError(f"invalid eligibility track: {self.track}")
+        if self.severity not in ("caveat", "block_apply_now", "hard_block"):
+            raise ValueError(f"invalid eligibility severity: {self.severity}")
+        if not self.agencies:
+            raise ValueError("eligibility rule must target at least one agency")
+        if not self.mechanisms:
+            raise ValueError("eligibility rule must target at least one mechanism")

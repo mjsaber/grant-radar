@@ -60,6 +60,10 @@ create table if not exists historical_awards (
     unique(source_system, source_record_id, parsed_fields_hash, parser_version)
 );
 
+create unique index if not exists one_current_historical_award
+on historical_awards(source_system, source_record_id)
+where is_current = 1;
+
 create table if not exists funding_paths (
     path_id text primary key,
     query_family text not null,
@@ -85,8 +89,22 @@ create table if not exists score_weight_versions (
     strategic_value_weight real not null,
     deadline_effort_weight real not null,
     created_at text not null default current_timestamp,
-    is_active integer not null default 0 check(is_active in (0, 1))
+    is_active integer not null default 0 check(is_active in (0, 1)),
+    check(
+        abs(
+            scientific_fit_weight
+            + historical_precedent_weight
+            + eligibility_mechanism_weight
+            + strategic_value_weight
+            + deadline_effort_weight
+            - 1.0
+        ) < 0.000001
+    )
 );
+
+create unique index if not exists one_active_score_weight_version
+on score_weight_versions(is_active)
+where is_active = 1;
 
 create table if not exists live_opportunities (
     id integer primary key autoincrement,
@@ -112,13 +130,17 @@ create table if not exists live_opportunities (
     unique(source_system, source_record_id, parsed_fields_hash, parser_version)
 );
 
+create unique index if not exists one_current_live_opportunity
+on live_opportunities(source_system, source_record_id)
+where is_current = 1;
+
 create table if not exists eligibility_rules (
     rule_id text not null,
     rule_version text not null,
-    track text not null,
+    track text not null check(track in ('academic', 'startup')),
     condition text not null,
     outcome text not null,
-    severity text not null,
+    severity text not null check(severity in ('caveat', 'block_apply_now', 'hard_block')),
     official_policy_url text not null,
     manual_confirmation_required integer not null check(manual_confirmation_required in (0, 1)),
     primary key(rule_id, rule_version)
@@ -167,7 +189,14 @@ create table if not exists match_dossiers (
     why_not_summary text not null,
     recommended_next_action text not null,
     generated_at text not null,
-    unique(opportunity_id, track, generated_at, scoring_engine_version)
+    unique(
+        opportunity_id,
+        track,
+        profile_id,
+        score_weight_version_id,
+        scoring_engine_version,
+        generated_at
+    )
 );
 
 create table if not exists user_labels (

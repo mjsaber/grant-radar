@@ -62,7 +62,16 @@ class CliTests(unittest.TestCase):
                 rule_count = connection.execute(
                     "select count(*) from eligibility_rules"
                 ).fetchone()[0]
+                active_weight_count = connection.execute(
+                    """
+                    select count(*)
+                    from score_weight_versions
+                    where version_id = ? and is_active = 1
+                    """,
+                    ("initial-2026-04-26",),
+                ).fetchone()[0]
 
             self.assertEqual(first.returncode, 0, first.stderr)
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(rule_count, 3)
+            self.assertEqual(active_weight_count, 1)

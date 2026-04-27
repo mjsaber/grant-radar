@@ -70,3 +70,39 @@ class EligibilitySeedTests(unittest.TestCase):
             }
 
         self.assertEqual(versions, {"2026-04-26", "2026-05-01"})
+
+    def test_repository_rejects_rule_content_change_without_version_bump(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            repository = EligibilityRuleRepository(paths)
+            repository.upsert(
+                EligibilityRule(
+                    rule_id="nih_esi_confirm_status",
+                    rule_version="2026-04-26",
+                    track="academic",
+                    agencies=("NIH",),
+                    mechanisms=("R01",),
+                    condition="first condition",
+                    outcome="first outcome",
+                    severity="caveat",
+                    official_policy_url="https://example.org/first",
+                    manual_confirmation_required=True,
+                )
+            )
+
+            with self.assertRaises(ValueError):
+                repository.upsert(
+                    EligibilityRule(
+                        rule_id="nih_esi_confirm_status",
+                        rule_version="2026-04-26",
+                        track="academic",
+                        agencies=("NIH",),
+                        mechanisms=("R01",),
+                        condition="changed condition",
+                        outcome="first outcome",
+                        severity="caveat",
+                        official_policy_url="https://example.org/first",
+                        manual_confirmation_required=True,
+                    )
+                )
