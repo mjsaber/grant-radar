@@ -27,18 +27,31 @@
 
 ## Data Model Scope
 
-This plan implements these tables:
+This plan implements storage primitives required before connectors, scoring, and dashboard work:
 
 - `raw_records`
 - `research_profiles`
 - `historical_awards`
 - `funding_paths`
+- `score_weight_versions`
 - `live_opportunities`
 - `eligibility_rules`
+- `eligibility_rule_agencies`
+- `eligibility_rule_mechanisms`
 - `match_dossiers`
 - `user_labels`
+- `feed_status`
+- `user_preferences`
 
-The schema deliberately does not implement connectors, embeddings, scoring algorithms, or the web dashboard. Those will use this storage layer in later plans.
+Design constraints enforced in this storage plan:
+
+- Raw payloads are immutable audit records.
+- Parsed award and opportunity rows are versioned by `parsed_fields_hash` and `parser_version` so source drift does not overwrite history.
+- Eligibility rules are versioned by `(rule_id, rule_version)` so historical scores remain explainable.
+- Score weights are versioned and passed into score calculations instead of hardcoded.
+- Real-world NIH/NSF optional fields are nullable; parse completeness is explicit via `parse_status` and `parse_notes`.
+
+The schema deliberately does not implement connectors, embeddings, scoring algorithms, or the web dashboard. `feed_status` and `user_preferences` are minimal persistence tables for later workflow/dashboard plans; this plan does not implement their business logic.
 
 ### Task 1: Project Python Skeleton
 
@@ -182,10 +195,15 @@ EXPECTED_TABLES = {
     "research_profiles",
     "historical_awards",
     "funding_paths",
+    "score_weight_versions",
     "live_opportunities",
     "eligibility_rules",
+    "eligibility_rule_agencies",
+    "eligibility_rule_mechanisms",
     "match_dossiers",
     "user_labels",
+    "feed_status",
+    "user_preferences",
 }
 
 
@@ -212,6 +230,141 @@ class DatabaseSchemaTests(unittest.TestCase):
                 foreign_keys = connection.execute("pragma foreign_keys").fetchone()[0]
 
         self.assertEqual(foreign_keys, 1)
+
+    def test_eligibility_rules_preserve_versions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+
+            with connect(paths) as connection:
+                connection.execute(
+                    """
+                    insert into eligibility_rules (
+                        rule_id,
+                        rule_version,
+                        track,
+                        condition,
+                        outcome,
+                        severity,
+                        official_policy_url,
+                        manual_confirmation_required
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    ("nih_esi_confirm_status", "2026-04-26", "academic", "c1", "o1", "caveat", "https://example.org/1", 1),
+                )
+                connection.execute(
+                    """
+                    insert into eligibility_rules (
+                        rule_id,
+                        rule_version,
+                        track,
+                        condition,
+                        outcome,
+                        severity,
+                        official_policy_url,
+                        manual_confirmation_required
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    ("nih_esi_confirm_status", "2026-05-01", "academic", "c2", "o2", "caveat", "https://example.org/2", 1),
+                )
+                count = connection.execute(
+                    "select count(*) from eligibility_rules where rule_id = ?",
+                    ("nih_esi_confirm_status",),
+                ).fetchone()[0]
+
+        self.assertEqual(count, 2)
+
+    def test_live_opportunities_preserve_source_drift_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+
+            with connect(paths) as connection:
+                first_raw_id = connection.execute(
+                    """
+                    insert into raw_records (
+                        source_system,
+                        source_record_id,
+                        official_url,
+                        fetched_at,
+                        retrieval_query,
+                        raw_payload_path,
+                        source_status,
+                        content_sha256
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "grants_gov",
+                        "opp-1",
+                        "https://www.grants.gov/search-results-detail/opp-1",
+                        "2026-04-26T12:00:00Z",
+                        "agency:NIH",
+                        ".grant-radar/raw/grants_gov/aa/hash1.json",
+                        "fetched",
+                        "a" * 64,
+                    ),
+                ).lastrowid
+                second_raw_id = connection.execute(
+                    """
+                    insert into raw_records (
+                        source_system,
+                        source_record_id,
+                        official_url,
+                        fetched_at,
+                        retrieval_query,
+                        raw_payload_path,
+                        source_status,
+                        content_sha256
+                    ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "grants_gov",
+                        "opp-1",
+                        "https://www.grants.gov/search-results-detail/opp-1",
+                        "2026-04-27T12:00:00Z",
+                        "agency:NIH",
+                        ".grant-radar/raw/grants_gov/bb/hash2.json",
+                        "fetched",
+                        "b" * 64,
+                    ),
+                ).lastrowid
+
+                for raw_id, parsed_hash in [(first_raw_id, "hash-v1"), (second_raw_id, "hash-v2")]:
+                    connection.execute(
+                        """
+                        insert into live_opportunities (
+                            raw_record_id,
+                            source_system,
+                            source_record_id,
+                            official_url,
+                            title,
+                            agency,
+                            status,
+                            parsed_fields_hash,
+                            parser_version,
+                            parse_status
+                        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            raw_id,
+                            "grants_gov",
+                            "opp-1",
+                            "https://www.grants.gov/search-results-detail/opp-1",
+                            "Nanomedicine opportunity",
+                            "NIH",
+                            "open",
+                            parsed_hash,
+                            "grants_gov:v1",
+                            "parsed",
+                        ),
+                    )
+
+                count = connection.execute(
+                    "select count(*) from live_opportunities where source_system = ? and source_record_id = ?",
+                    ("grants_gov", "opp-1"),
+                ).fetchone()[0]
+
+        self.assertEqual(count, 2)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -237,9 +390,9 @@ create table if not exists raw_records (
     fetched_at text not null,
     retrieval_query text not null,
     raw_payload_path text not null,
-    parsed_fields_hash text not null,
-    parser_version text not null,
-    source_status text not null,
+    parsed_fields_hash text,
+    parser_version text,
+    source_status text not null check(source_status in ('fetched', 'parsed', 'partial', 'parse_error')),
     content_sha256 text not null,
     created_at text not null default current_timestamp,
     unique(source_system, source_record_id, fetched_at)
@@ -249,6 +402,7 @@ create table if not exists research_profiles (
     profile_id text primary key,
     generated_at text not null,
     wiki_commit text not null,
+    generator_version text not null,
     topic_terms_json text not null,
     query_families_json text not null,
     source_refs_json text not null,
@@ -256,7 +410,8 @@ create table if not exists research_profiles (
     academic_track_json text not null,
     startup_track_json text not null,
     eligibility_refs_json text not null,
-    negative_filters_json text not null
+    negative_filters_json text not null,
+    unique(wiki_commit, generator_version)
 );
 
 create table if not exists historical_awards (
@@ -266,36 +421,55 @@ create table if not exists historical_awards (
     source_record_id text not null,
     official_url text not null,
     title text not null,
-    abstract text not null,
-    agency text not null,
-    institute_or_division text not null,
-    program text not null,
-    mechanism_or_award_type text not null,
-    opportunity_number text not null,
-    study_section text not null,
-    program_officers_json text not null,
-    pi_names_json text not null,
-    awardee text not null,
-    start_date text not null,
-    end_date text not null,
+    abstract text,
+    agency text,
+    institute_or_division text,
+    program text,
+    mechanism_or_award_type text,
+    opportunity_number text,
+    study_section text,
+    program_officers_json text,
+    pi_names_json text,
+    awardee text,
+    start_date text,
+    end_date text,
     fiscal_year integer,
     amount real,
-    unique(source_system, source_record_id)
+    parsed_fields_hash text not null,
+    parser_version text not null,
+    parse_status text not null check(parse_status in ('parsed', 'partial', 'parse_error')),
+    parse_notes text,
+    is_current integer not null default 1 check(is_current in (0, 1)),
+    superseded_at text,
+    unique(source_system, source_record_id, parsed_fields_hash, parser_version)
 );
 
 create table if not exists funding_paths (
     path_id text primary key,
     query_family text not null,
-    agency text not null,
-    institute_or_division text not null,
-    program text not null,
-    mechanism text not null,
+    agency text,
+    institute_or_division text,
+    program text,
+    mechanism text,
     opportunity_numbers_json text not null,
     study_sections_json text not null,
     program_officers_json text not null,
     keywords_json text not null,
     supporting_award_ids_json text not null,
-    precedent_strength_score real not null
+    precedent_strength_score real not null,
+    path_miner_version text not null,
+    generated_at text not null
+);
+
+create table if not exists score_weight_versions (
+    version_id text primary key,
+    scientific_fit_weight real not null,
+    historical_precedent_weight real not null,
+    eligibility_mechanism_weight real not null,
+    strategic_value_weight real not null,
+    deadline_effort_weight real not null,
+    created_at text not null default current_timestamp,
+    is_active integer not null default 0 check(is_active in (0, 1))
 );
 
 create table if not exists live_opportunities (
@@ -305,34 +479,56 @@ create table if not exists live_opportunities (
     source_record_id text not null,
     official_url text not null,
     title text not null,
-    synopsis text not null,
-    agency text not null,
-    mechanism text not null,
-    applicant_types_json text not null,
-    eligibility_text text not null,
-    posted_date text not null,
-    close_date text not null,
+    synopsis text,
+    agency text,
+    mechanism text,
+    applicant_types_json text,
+    eligibility_text text,
+    posted_date text,
+    close_date text,
     status text not null,
     parsed_fields_hash text not null,
-    unique(source_system, source_record_id)
+    parser_version text not null,
+    parse_status text not null check(parse_status in ('parsed', 'partial', 'parse_error')),
+    parse_notes text,
+    is_current integer not null default 1 check(is_current in (0, 1)),
+    superseded_at text,
+    unique(source_system, source_record_id, parsed_fields_hash, parser_version)
 );
 
 create table if not exists eligibility_rules (
-    rule_id text primary key,
+    rule_id text not null,
     rule_version text not null,
     track text not null,
-    applies_to_agency text not null,
-    applies_to_mechanism text not null,
     condition text not null,
     outcome text not null,
     severity text not null,
     official_policy_url text not null,
-    manual_confirmation_required integer not null check(manual_confirmation_required in (0, 1))
+    manual_confirmation_required integer not null check(manual_confirmation_required in (0, 1)),
+    primary key(rule_id, rule_version)
+);
+
+create table if not exists eligibility_rule_agencies (
+    rule_id text not null,
+    rule_version text not null,
+    agency text not null,
+    primary key(rule_id, rule_version, agency),
+    foreign key(rule_id, rule_version) references eligibility_rules(rule_id, rule_version) on delete cascade
+);
+
+create table if not exists eligibility_rule_mechanisms (
+    rule_id text not null,
+    rule_version text not null,
+    mechanism text not null,
+    primary key(rule_id, rule_version, mechanism),
+    foreign key(rule_id, rule_version) references eligibility_rules(rule_id, rule_version) on delete cascade
 );
 
 create table if not exists match_dossiers (
     id integer primary key autoincrement,
     opportunity_id integer not null references live_opportunities(id) on delete cascade,
+    profile_id text not null references research_profiles(profile_id) on delete restrict,
+    score_weight_version_id text not null references score_weight_versions(version_id) on delete restrict,
     track text not null,
     bucket text not null,
     total_score real not null,
@@ -348,12 +544,14 @@ create table if not exists match_dossiers (
     precedent_award_links_json text not null,
     official_opportunity_link text not null,
     raw_payload_link text not null,
+    applied_rule_versions_json text not null,
+    scoring_engine_version text not null,
     eligibility_caveats_json text not null,
     why_fit_summary text not null,
     why_not_summary text not null,
     recommended_next_action text not null,
     generated_at text not null,
-    unique(opportunity_id, track, generated_at)
+    unique(opportunity_id, track, generated_at, scoring_engine_version)
 );
 
 create table if not exists user_labels (
@@ -362,6 +560,23 @@ create table if not exists user_labels (
     label text not null,
     reason text not null,
     created_at text not null default current_timestamp
+);
+
+create table if not exists feed_status (
+    source_system text primary key,
+    last_successful_fetch_at text,
+    last_attempted_fetch_at text,
+    status text not null check(status in ('ok', 'stale', 'failed')),
+    warning text,
+    last_error text
+);
+
+create table if not exists user_preferences (
+    preference_id text primary key,
+    preference_type text not null,
+    preference_json text not null,
+    created_at text not null default current_timestamp,
+    updated_at text not null default current_timestamp
 );
 ```
 
@@ -397,7 +612,7 @@ Run:
 PYTHONPATH=src python3 -m unittest tests/test_db_schema.py -v
 ```
 
-Expected: PASS, 2 tests.
+Expected: PASS, 4 tests.
 
 - [ ] **Step 6: Commit**
 
@@ -453,10 +668,17 @@ class RawStoreTests(unittest.TestCase):
             payload = {"id": "123", "title": "Nanomedicine Award"}
 
             first = write_raw_payload(paths, "nih_reporter", "2026-04-26T12:00:00Z", payload)
-            second = write_raw_payload(paths, "nih_reporter", "2026-04-26T12:00:00Z", payload)
+            second = write_raw_payload(paths, "nih_reporter", "2026-04-27T12:00:00Z", payload)
 
             self.assertEqual(first.path, second.path)
             self.assertEqual(first.content_sha256, second.content_sha256)
+
+    def test_write_raw_payload_rejects_non_utc_fetch_time(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+
+            with self.assertRaises(ValueError):
+                write_raw_payload(paths, "nih_reporter", "2026-04-26 12:00:00", {"id": "123"})
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -499,10 +721,12 @@ def write_raw_payload(
     fetched_at: str,
     payload: Any,
 ) -> RawPayload:
+    if "T" not in fetched_at or not fetched_at.endswith("Z"):
+        raise ValueError(f"fetched_at must be an ISO-8601 UTC timestamp ending with Z: {fetched_at}")
+
     content = canonical_json(payload)
     content_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    date_prefix = fetched_at[:10]
-    directory = paths.raw_dir / source_system / date_prefix
+    directory = paths.raw_dir / source_system / content_sha256[:2]
     directory.mkdir(parents=True, exist_ok=True)
     raw_path = directory / f"{content_sha256}.json"
     if not raw_path.exists():
@@ -518,7 +742,7 @@ Run:
 PYTHONPATH=src python3 -m unittest tests/test_raw_store.py -v
 ```
 
-Expected: PASS, 2 tests.
+Expected: PASS, 3 tests.
 
 - [ ] **Step 5: Commit**
 
@@ -542,11 +766,19 @@ Create `tests/test_models.py`:
 ```python
 import unittest
 
-from grant_radar.models import RawRecord, ScoreBreakdown
+from grant_radar.models import RawRecord, ScoreBreakdown, ScoreWeights
 
 
 class ModelTests(unittest.TestCase):
-    def test_score_breakdown_total_uses_weighted_modules_minus_risk(self):
+    def test_score_breakdown_total_uses_supplied_weight_version(self):
+        weights = ScoreWeights(
+            version_id="initial-2026-04-26",
+            scientific_fit_weight=0.30,
+            historical_precedent_weight=0.25,
+            eligibility_mechanism_weight=0.20,
+            strategic_value_weight=0.15,
+            deadline_effort_weight=0.10,
+        )
         score = ScoreBreakdown(
             scientific_fit_score=90.0,
             historical_precedent_score=80.0,
@@ -557,7 +789,7 @@ class ModelTests(unittest.TestCase):
             confidence_score=75.0,
         )
 
-        self.assertEqual(score.total_score(), 70.0)
+        self.assertEqual(score.total_score(weights), 70.0)
 
     def test_raw_record_requires_official_url(self):
         record = RawRecord(
@@ -566,7 +798,7 @@ class ModelTests(unittest.TestCase):
             official_url="https://reporter.nih.gov/project-details/123",
             fetched_at="2026-04-26T12:00:00Z",
             retrieval_query="nanocapsule",
-            raw_payload_path=".grant-radar/raw/nih_reporter/2026-04-26/file.json",
+            raw_payload_path=".grant-radar/raw/nih_reporter/dd/file.json",
             parsed_fields_hash="abc",
             parser_version="nih_reporter:v1",
             source_status="fetched",
@@ -603,10 +835,20 @@ class RawRecord:
     fetched_at: str
     retrieval_query: str
     raw_payload_path: str
-    parsed_fields_hash: str
-    parser_version: str
+    parsed_fields_hash: str | None
+    parser_version: str | None
     source_status: str
     content_sha256: str
+
+
+@dataclass(frozen=True)
+class ScoreWeights:
+    version_id: str
+    scientific_fit_weight: float
+    historical_precedent_weight: float
+    eligibility_mechanism_weight: float
+    strategic_value_weight: float
+    deadline_effort_weight: float
 
 
 @dataclass(frozen=True)
@@ -619,13 +861,13 @@ class ScoreBreakdown:
     risk_penalty: float
     confidence_score: float
 
-    def total_score(self) -> float:
+    def total_score(self, weights: ScoreWeights) -> float:
         weighted = (
-            self.scientific_fit_score * 0.30
-            + self.historical_precedent_score * 0.25
-            + self.eligibility_mechanism_score * 0.20
-            + self.strategic_value_score * 0.15
-            + self.deadline_effort_score * 0.10
+            self.scientific_fit_score * weights.scientific_fit_weight
+            + self.historical_precedent_score * weights.historical_precedent_weight
+            + self.eligibility_mechanism_score * weights.eligibility_mechanism_weight
+            + self.strategic_value_score * weights.strategic_value_weight
+            + self.deadline_effort_score * weights.deadline_effort_weight
         )
         return round(max(0.0, weighted - self.risk_penalty), 2)
 ```
@@ -682,7 +924,7 @@ class RepositoryTests(unittest.TestCase):
                 official_url="https://reporter.nih.gov/project-details/123",
                 fetched_at="2026-04-26T12:00:00Z",
                 retrieval_query="nanocapsule",
-                raw_payload_path=".grant-radar/raw/nih_reporter/2026-04-26/file.json",
+                raw_payload_path=".grant-radar/raw/nih_reporter/dd/file.json",
                 parsed_fields_hash="abc",
                 parser_version="nih_reporter:v1",
                 source_status="fetched",
@@ -707,7 +949,7 @@ class RepositoryTests(unittest.TestCase):
                 official_url="https://reporter.nih.gov/project-details/123",
                 fetched_at="2026-04-26T12:00:00Z",
                 retrieval_query="nanocapsule",
-                raw_payload_path=".grant-radar/raw/nih_reporter/2026-04-26/file.json",
+                raw_payload_path=".grant-radar/raw/nih_reporter/dd/file.json",
                 parsed_fields_hash="abc",
                 parser_version="nih_reporter:v1",
                 source_status="fetched",
@@ -829,7 +1071,7 @@ git add src/grant_radar/repositories.py tests/test_repositories.py
 git commit -m "feat: add raw record repository"
 ```
 
-### Task 6: Seed Eligibility Rules
+### Task 6: Seed Versioned Eligibility Rules
 
 **Files:**
 - Modify: `src/grant_radar/models.py`
@@ -849,6 +1091,7 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
+from grant_radar.models import EligibilityRule
 from grant_radar.repositories import EligibilityRuleRepository
 
 
@@ -862,9 +1105,57 @@ class EligibilitySeedTests(unittest.TestCase):
             rules = EligibilityRuleRepository(paths).list_all()
 
         rule_ids = {rule.rule_id for rule in rules}
-        self.assertIn("nih_esi_confirm_status_v1", rule_ids)
-        self.assertIn("nsf_career_adjunct_caveat_v1", rule_ids)
-        self.assertIn("sbir_sttr_small_business_check_v1", rule_ids)
+        self.assertIn("nih_esi_confirm_status", rule_ids)
+        self.assertIn("nsf_career_adjunct_caveat", rule_ids)
+        self.assertIn("sbir_sttr_small_business_check", rule_ids)
+
+        nih_rule = next(rule for rule in rules if rule.rule_id == "nih_esi_confirm_status")
+        self.assertEqual(nih_rule.rule_version, "2026-04-26")
+        self.assertEqual(nih_rule.agencies, ("NIH",))
+        self.assertIn("R01", nih_rule.mechanisms)
+
+    def test_repository_preserves_multiple_versions_for_same_rule(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            repository = EligibilityRuleRepository(paths)
+
+            repository.upsert(
+                EligibilityRule(
+                    rule_id="nih_esi_confirm_status",
+                    rule_version="2026-04-26",
+                    track="academic",
+                    agencies=("NIH",),
+                    mechanisms=("R01",),
+                    condition="first condition",
+                    outcome="first outcome",
+                    severity="caveat",
+                    official_policy_url="https://example.org/first",
+                    manual_confirmation_required=True,
+                )
+            )
+            repository.upsert(
+                EligibilityRule(
+                    rule_id="nih_esi_confirm_status",
+                    rule_version="2026-05-01",
+                    track="academic",
+                    agencies=("NIH",),
+                    mechanisms=("R01", "R21"),
+                    condition="revised condition",
+                    outcome="revised outcome",
+                    severity="caveat",
+                    official_policy_url="https://example.org/revised",
+                    manual_confirmation_required=True,
+                )
+            )
+
+            versions = {
+                rule.rule_version
+                for rule in repository.list_all()
+                if rule.rule_id == "nih_esi_confirm_status"
+            }
+
+        self.assertEqual(versions, {"2026-04-26", "2026-05-01"})
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -888,8 +1179,8 @@ class EligibilityRule:
     rule_id: str
     rule_version: str
     track: str
-    applies_to_agency: str
-    applies_to_mechanism: str
+    agencies: tuple[str, ...]
+    mechanisms: tuple[str, ...]
     condition: str
     outcome: str
     severity: str
@@ -899,12 +1190,15 @@ class EligibilityRule:
 
 - [ ] **Step 4: Add eligibility repository**
 
-Append to `src/grant_radar/repositories.py`:
+Modify the import at the top of `src/grant_radar/repositories.py`:
 
 ```python
+from grant_radar.models import EligibilityRule, RawRecord
+```
 
-from grant_radar.models import EligibilityRule
+Append this repository to `src/grant_radar/repositories.py`:
 
+```python
 
 class EligibilityRuleRepository:
     def __init__(self, paths: AppPaths):
@@ -918,19 +1212,15 @@ class EligibilityRuleRepository:
                     rule_id,
                     rule_version,
                     track,
-                    applies_to_agency,
-                    applies_to_mechanism,
                     condition,
                     outcome,
                     severity,
                     official_policy_url,
                     manual_confirmation_required
-                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                on conflict(rule_id) do update set
+                ) values (?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(rule_id, rule_version) do update set
                     rule_version = excluded.rule_version,
                     track = excluded.track,
-                    applies_to_agency = excluded.applies_to_agency,
-                    applies_to_mechanism = excluded.applies_to_mechanism,
                     condition = excluded.condition,
                     outcome = excluded.outcome,
                     severity = excluded.severity,
@@ -941,14 +1231,46 @@ class EligibilityRuleRepository:
                     rule.rule_id,
                     rule.rule_version,
                     rule.track,
-                    rule.applies_to_agency,
-                    rule.applies_to_mechanism,
                     rule.condition,
                     rule.outcome,
                     rule.severity,
                     rule.official_policy_url,
                     int(rule.manual_confirmation_required),
                 ),
+            )
+            connection.execute(
+                """
+                delete from eligibility_rule_agencies
+                where rule_id = ? and rule_version = ?
+                """,
+                (rule.rule_id, rule.rule_version),
+            )
+            connection.execute(
+                """
+                delete from eligibility_rule_mechanisms
+                where rule_id = ? and rule_version = ?
+                """,
+                (rule.rule_id, rule.rule_version),
+            )
+            connection.executemany(
+                """
+                insert into eligibility_rule_agencies (
+                    rule_id,
+                    rule_version,
+                    agency
+                ) values (?, ?, ?)
+                """,
+                [(rule.rule_id, rule.rule_version, agency) for agency in rule.agencies],
+            )
+            connection.executemany(
+                """
+                insert into eligibility_rule_mechanisms (
+                    rule_id,
+                    rule_version,
+                    mechanism
+                ) values (?, ?, ?)
+                """,
+                [(rule.rule_id, rule.rule_version, mechanism) for mechanism in rule.mechanisms],
             )
 
     def list_all(self) -> list[EligibilityRule]:
@@ -959,29 +1281,57 @@ class EligibilityRuleRepository:
                     rule_id,
                     rule_version,
                     track,
-                    applies_to_agency,
-                    applies_to_mechanism,
                     condition,
                     outcome,
                     severity,
                     official_policy_url,
                     manual_confirmation_required
                 from eligibility_rules
-                order by rule_id
+                order by rule_id, rule_version
                 """
             ).fetchall()
+            agencies_by_rule = {
+                (row[0], row[1]): tuple(
+                    agency_row[0]
+                    for agency_row in connection.execute(
+                        """
+                        select agency
+                        from eligibility_rule_agencies
+                        where rule_id = ? and rule_version = ?
+                        order by agency
+                        """,
+                        (row[0], row[1]),
+                    ).fetchall()
+                )
+                for row in rows
+            }
+            mechanisms_by_rule = {
+                (row[0], row[1]): tuple(
+                    mechanism_row[0]
+                    for mechanism_row in connection.execute(
+                        """
+                        select mechanism
+                        from eligibility_rule_mechanisms
+                        where rule_id = ? and rule_version = ?
+                        order by mechanism
+                        """,
+                        (row[0], row[1]),
+                    ).fetchall()
+                )
+                for row in rows
+            }
         return [
             EligibilityRule(
                 rule_id=row[0],
                 rule_version=row[1],
                 track=row[2],
-                applies_to_agency=row[3],
-                applies_to_mechanism=row[4],
-                condition=row[5],
-                outcome=row[6],
-                severity=row[7],
-                official_policy_url=row[8],
-                manual_confirmation_required=bool(row[9]),
+                agencies=agencies_by_rule[(row[0], row[1])],
+                mechanisms=mechanisms_by_rule[(row[0], row[1])],
+                condition=row[3],
+                outcome=row[4],
+                severity=row[5],
+                official_policy_url=row[6],
+                manual_confirmation_required=bool(row[7]),
             )
             for row in rows
         ]
@@ -999,11 +1349,11 @@ from grant_radar.repositories import EligibilityRuleRepository
 
 DEFAULT_ELIGIBILITY_RULES = [
     EligibilityRule(
-        rule_id="nih_esi_confirm_status_v1",
+        rule_id="nih_esi_confirm_status",
         rule_version="2026-04-26",
         track="academic",
-        applies_to_agency="NIH",
-        applies_to_mechanism="R01,R21,R03,parent,NOFO",
+        agencies=("NIH",),
+        mechanisms=("R01", "R21", "R03", "parent", "NOFO"),
         condition="Investigator likely falls within ESI window from April 2018 graduation, but status depends on eRA Commons and prior substantial NIH independent award history.",
         outcome="Show ESI caveat and require manual confirmation before using ESI as a strategic advantage.",
         severity="caveat",
@@ -1011,11 +1361,11 @@ DEFAULT_ELIGIBILITY_RULES = [
         manual_confirmation_required=True,
     ),
     EligibilityRule(
-        rule_id="nsf_career_adjunct_caveat_v1",
+        rule_id="nsf_career_adjunct_caveat",
         rule_version="2026-04-26",
         track="academic",
-        applies_to_agency="NSF",
-        applies_to_mechanism="CAREER",
+        agencies=("NSF",),
+        mechanisms=("CAREER",),
         condition="Current appointment is UCLA adjunct assistant professor.",
         outcome="Downgrade NSF CAREER-like opportunities unless tenure-track-equivalent documentation exists.",
         severity="block_apply_now",
@@ -1023,11 +1373,11 @@ DEFAULT_ELIGIBILITY_RULES = [
         manual_confirmation_required=True,
     ),
     EligibilityRule(
-        rule_id="sbir_sttr_small_business_check_v1",
+        rule_id="sbir_sttr_small_business_check",
         rule_version="2026-04-26",
         track="startup",
-        applies_to_agency="NIH,NSF",
-        applies_to_mechanism="SBIR,STTR,Seed Fund",
+        agencies=("NIH", "NSF"),
+        mechanisms=("SBIR", "STTR", "Seed Fund"),
         condition="Startup/SBIR-STTR route requires small-business applicant eligibility and PI role/employment checks.",
         outcome="Keep opportunities in Watch until company eligibility and PI role checks are complete.",
         severity="caveat",
@@ -1051,7 +1401,7 @@ Run:
 PYTHONPATH=src python3 -m unittest tests/test_eligibility_seed.py -v
 ```
 
-Expected: PASS, 1 test.
+Expected: PASS, 2 tests.
 
 - [ ] **Step 7: Run full storage test suite**
 
@@ -1114,6 +1464,35 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("initialized", result.stdout)
             self.assertTrue(database_path.exists())
+
+    def test_init_storage_command_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            command = [
+                sys.executable,
+                "-m",
+                "grant_radar.cli",
+                "init-storage",
+                "--repo-root",
+                tmpdir,
+            ]
+
+            first = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+            second = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(second.returncode, 0, second.stderr)
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -1176,7 +1555,7 @@ Run:
 PYTHONPATH=src python3 -m unittest tests/test_cli.py -v
 ```
 
-Expected: PASS, 1 test.
+Expected: PASS, 2 tests.
 
 - [ ] **Step 5: Run full storage test suite**
 
@@ -1197,9 +1576,29 @@ git add src/grant_radar/cli.py tests/test_cli.py
 git commit -m "feat: add storage initialization cli"
 ```
 
+## Review Disposition
+
+Accepted changes from external plan review:
+
+- Version eligibility rules by `(rule_id, rule_version)` and store agency/mechanism match dimensions in child tables.
+- Version parsed historical award and live opportunity snapshots by `parsed_fields_hash` and `parser_version`.
+- Keep optional NIH/NSF parsed fields nullable and store `parse_status` / `parse_notes` explicitly.
+- Move score weights into `ScoreWeights` and `score_weight_versions` instead of hardcoding weights inside `ScoreBreakdown`.
+- Add dossier provenance fields: `profile_id`, `score_weight_version_id`, `applied_rule_versions_json`, and `scoring_engine_version`.
+- Add `path_miner_version` and `generated_at` to `funding_paths`.
+- Make raw payload file paths content-addressed by SHA-256 instead of date-addressed.
+- Add CLI idempotency coverage.
+
+Clarified scope decisions:
+
+- `feed_status` and `user_preferences` are included as minimal tables, but connector health logic and preference-learning behavior are deferred to workflow/dashboard plans.
+- `funding_paths.supporting_award_ids_json`, `match_dossiers.matched_funding_paths_json`, and `match_dossiers.matched_deer_sources_json` remain JSON in this storage MVP. Normalized join tables can be added when query patterns require them.
+- `match_dossiers.track` remains deliberate. It represents the user's route (`academic` vs `startup`), not the source opportunity identity, so one opportunity can be scored separately under different strategic tracks.
+- Score-weight CRUD beyond the `ScoreWeights` dataclass and `score_weight_versions` table is deferred to the scoring-engine plan.
+
 ## Self-Review Checklist
 
 - Spec coverage: this plan implements the storage principles, raw payload auditability, deterministic eligibility rule storage, and score-module data model required by `docs/superpowers/specs/2026-04-26-grant-radar-design.md`.
 - Deferred intentionally: NIH/NSF connectors, wiki profile parser, matching/scoring algorithms, dashboard UI, scheduler, embeddings, and authentication. These need separate implementation plans after the storage layer exists.
 - Placeholder scan: no task depends on unspecified files or undefined class names.
-- Type consistency: `AppPaths`, `RawRecord`, `EligibilityRule`, `ScoreBreakdown`, `RawRecordRepository`, and `EligibilityRuleRepository` names are consistent across tasks.
+- Type consistency: `AppPaths`, `RawRecord`, `EligibilityRule`, `ScoreWeights`, `ScoreBreakdown`, `RawRecordRepository`, and `EligibilityRuleRepository` names are consistent across tasks.
