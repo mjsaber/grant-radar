@@ -8,8 +8,9 @@ from grant_radar.config import AppPaths
 from grant_radar.db import connect, initialize_database
 from grant_radar.models import RawRecord
 from grant_radar.nih_reporter import (
-    NihReporterInvalidJsonError,
     NihReporterAwardParser,
+    NihReporterError,
+    NihReporterInvalidJsonError,
     NihReporterPage,
     NihReporterQueryBuilder,
     run_nih_reporter_fetch,
@@ -33,6 +34,7 @@ VALID_PROFILE = {
             "name": "cns_delivery",
             "terms": ["blood brain barrier", "protein delivery"],
             "include_terms": ["nanocapsule"],
+            "exclude_terms": ["small molecule"],
             "source_refs": ["deer-wiki/topics/cns-delivery.md"],
         },
         {
@@ -108,6 +110,15 @@ class InvalidJsonClient:
         )
 
 
+class ErrorClient:
+    def __init__(self):
+        self.requests = []
+
+    def search(self, payload):
+        self.requests.append(payload)
+        raise NihReporterError("NIH RePORTER request failed: timeout")
+
+
 def insert_raw_record(paths):
     repository = RawRecordRepository(paths)
     return repository.upsert(
@@ -152,6 +163,19 @@ class NihReporterQueryBuilderTests(unittest.TestCase):
 
         operator = planned[0].payload["criteria"]["advanced_text_search"]["operator"]
         self.assertEqual(operator, "or")
+
+    def test_query_builder_quotes_multi_word_terms(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        builder = NihReporterQueryBuilder(fiscal_years=(2022,), page_size=25)
+
+        planned = builder.build(profile)
+
+        search_text = planned[0].payload["criteria"]["advanced_text_search"][
+            "search_text"
+        ]
+        self.assertIn('"blood brain barrier"', search_text)
+        self.assertIn('"protein delivery"', search_text)
+        self.assertIn("nanocapsule", search_text)
 
 
 class NihReporterAwardParserTests(unittest.TestCase):
@@ -300,6 +324,109 @@ class NihReporterRunnerTests(unittest.TestCase):
         self.assertEqual(raw_count, 1)
         self.assertEqual(award_count, 1)
         self.assertTrue(raw_exists)
+
+    def test_runner_records_exclude_terms_in_retrieval_query(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_nih_reporter_fetch(
+                paths,
+                client=FakeClient([sample_response()]),
+                fetched_at="2026-04-26T12:00:00Z",
+                max_pages=1,
+                request_delay_seconds=0,
+            )
+
+            with connect(paths) as connection:
+                retrieval_query = json.loads(
+                    connection.execute(
+                        "select retrieval_query from raw_records"
+                    ).fetchone()[0]
+                )
+
+        self.assertEqual(
+            retrieval_query["query_family"]["exclude_terms"], ["small molecule"]
+        )
+
+    def test_runner_advances_pagination_by_received_project_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+            client = FakeClient(
+                [
+                    sample_response(
+                        [sample_project(appl_id=1, project_title="First")], total=3
+                    ),
+                    sample_response(
+                        [
+                            sample_project(appl_id=2, project_title="Second"),
+                            sample_project(appl_id=3, project_title="Third"),
+                        ],
+                        total=3,
+                    ),
+                ]
+            )
+
+            summary = run_nih_reporter_fetch(
+                paths,
+                client=client,
+                fetched_at="2026-04-26T12:00:00Z",
+                max_pages=2,
+                page_size=2,
+                request_delay_seconds=0,
+            )
+
+        self.assertEqual([request["offset"] for request in client.requests], [0, 1])
+        self.assertEqual(summary.projects_seen, 3)
+
+    def test_runner_records_error_without_partial_rows(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            summary = run_nih_reporter_fetch(
+                paths,
+                client=ErrorClient(),
+                fetched_at="2026-04-26T12:00:00Z",
+                max_pages=1,
+                request_delay_seconds=0,
+            )
+
+            with connect(paths) as connection:
+                raw_count = connection.execute("select count(*) from raw_records").fetchone()[
+                    0
+                ]
+                award_count = connection.execute(
+                    "select count(*) from historical_awards"
+                ).fetchone()[0]
+
+        self.assertEqual(
+            summary.errors,
+            ("cns_delivery: NIH RePORTER request failed: timeout",),
+        )
+        self.assertEqual(raw_count, 0)
+        self.assertEqual(award_count, 0)
+
+    def test_runner_rejects_zero_max_pages(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            with self.assertRaises(ValueError) as error:
+                run_nih_reporter_fetch(
+                    paths,
+                    client=FakeClient([sample_response()]),
+                    fetched_at="2026-04-26T12:00:00Z",
+                    max_pages=0,
+                    request_delay_seconds=0,
+                )
+
+        self.assertIn("max_pages must be positive", str(error.exception))
 
     def test_runner_counts_unique_raw_records_when_projects_repeat(self):
         with tempfile.TemporaryDirectory() as tmpdir:

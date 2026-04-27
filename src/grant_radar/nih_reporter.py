@@ -7,6 +7,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from grant_radar.config import AppPaths
@@ -113,7 +114,7 @@ def official_url_for_project(project: dict[str, Any]) -> str:
     return "https://reporter.nih.gov/"
 
 
-def relative_raw_path(paths: AppPaths, raw_path) -> str:
+def relative_raw_path(paths: AppPaths, raw_path: Path) -> str:
     try:
         return raw_path.relative_to(paths.repo_root).as_posix()
     except ValueError:
@@ -153,6 +154,12 @@ def query_family_terms(query_family: dict[str, Any]) -> list[str]:
     return deduplicate(terms)
 
 
+def format_search_term(term: str) -> str:
+    if any(character.isspace() for character in term):
+        return '"' + term.replace('"', '\\"') + '"'
+    return term
+
+
 class NihReporterQueryBuilder:
     def __init__(
         self,
@@ -175,6 +182,7 @@ class NihReporterQueryBuilder:
             if not terms:
                 continue
             name = query_family_name(query_family, index)
+            search_text = " ".join(format_search_term(term) for term in terms)
             planned.append(
                 NihReporterPlannedQuery(
                     query_family_name=name,
@@ -184,7 +192,7 @@ class NihReporterQueryBuilder:
                             "advanced_text_search": {
                                 "operator": "or",
                                 "search_field": "projecttitle,terms,abstracttext",
-                                "search_text": " ".join(terms),
+                                "search_text": search_text,
                             },
                             "fiscal_years": list(self.fiscal_years),
                         },
@@ -415,6 +423,7 @@ def retrieval_query_json(
             "profile_id": profile.profile_id,
             "wiki_commit": profile.wiki_commit,
             "query_family_name": planned_query.query_family_name,
+            "query_family": planned_query.query_family,
             "fiscal_years": planned_query.payload["criteria"]["fiscal_years"],
             "offset": planned_query.payload["offset"],
             "limit": planned_query.payload["limit"],
@@ -455,6 +464,8 @@ def run_nih_reporter_fetch(
     dry_run: bool = False,
     request_delay_seconds: float = 1.0,
 ) -> NihReporterFetchSummary:
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be positive when provided")
     profile = require_research_profile(paths)
     fetched_at = fetched_at or utc_now_timestamp()
     builder = NihReporterQueryBuilder(fiscal_years=fiscal_years, page_size=page_size)
@@ -583,7 +594,7 @@ def run_nih_reporter_fetch(
                     awards_parse_errors += 1
 
             total = total_results(page.payload, offset + len(projects))
-            offset += page_size
+            offset += len(projects)
             if not projects or offset >= total:
                 break
 
