@@ -1,4 +1,5 @@
 import os
+import json
 import sqlite3
 import subprocess
 import sys
@@ -75,3 +76,102 @@ class CliTests(unittest.TestCase):
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual(rule_count, 3)
             self.assertEqual(active_weight_count, 1)
+
+    def test_fetch_nih_requires_profile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nih",
+                    "--repo-root",
+                    tmpdir,
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Run profile import", result.stderr)
+
+    def test_fetch_nih_dry_run_reports_planned_queries_without_raw_writes(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-26",
+            "generated_at": "2026-04-26T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanocapsule"],
+            "query_families": [
+                {
+                    "name": "cns_delivery",
+                    "terms": ["blood brain barrier", "protein delivery"],
+                    "source_refs": ["deer-wiki/topics/cns-delivery.md"],
+                }
+            ],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {},
+            "startup_track": {},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            import_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nih",
+                    "--repo-root",
+                    tmpdir,
+                    "--fiscal-years",
+                    "2022,2023",
+                    "--max-pages",
+                    "1",
+                    "--page-size",
+                    "2",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            database_path = Path(tmpdir) / ".grant-radar" / "grant-radar.sqlite3"
+            with sqlite3.connect(database_path) as connection:
+                raw_count = connection.execute(
+                    "select count(*) from raw_records"
+                ).fetchone()[0]
+
+        self.assertEqual(import_result.returncode, 0, import_result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cns_delivery", result.stdout)
+        self.assertIn("dry run", result.stdout.lower())
+        self.assertEqual(raw_count, 0)

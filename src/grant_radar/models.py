@@ -5,6 +5,7 @@ from grant_radar.time_utils import validate_utc_timestamp
 
 
 SourceStatus = Literal["fetched", "parsed", "partial", "parse_error"]
+ParseStatus = Literal["parsed", "partial", "parse_error"]
 Track = Literal["academic", "startup"]
 RuleSeverity = Literal["caveat", "block_apply_now", "hard_block"]
 
@@ -28,6 +29,51 @@ class RawRecord:
             raise ValueError(f"invalid source_status: {self.source_status}")
         if not self.official_url.startswith(("http://", "https://")):
             raise ValueError(f"official_url must be an HTTP URL: {self.official_url}")
+
+
+@dataclass(frozen=True)
+class HistoricalAward:
+    raw_record_id: int
+    source_system: str
+    source_record_id: str
+    official_url: str
+    title: str
+    abstract: str | None
+    agency: str | None
+    institute_or_division: str | None
+    program: str | None
+    mechanism_or_award_type: str | None
+    opportunity_number: str | None
+    study_section: str | None
+    program_officers_json: tuple[str, ...]
+    pi_names_json: tuple[str, ...]
+    awardee: str | None
+    start_date: str | None
+    end_date: str | None
+    fiscal_year: int | None
+    amount: float | None
+    parsed_fields_hash: str
+    parser_version: str
+    parse_status: ParseStatus
+    parse_notes: str | None
+
+    def __post_init__(self) -> None:
+        if self.raw_record_id < 0:
+            raise ValueError("raw_record_id must be non-negative")
+        if not self.source_system:
+            raise ValueError("source_system is required")
+        if not self.source_record_id:
+            raise ValueError("source_record_id is required")
+        if not self.official_url.startswith(("http://", "https://")):
+            raise ValueError(f"official_url must be an HTTP URL: {self.official_url}")
+        if not self.title:
+            raise ValueError("title is required")
+        if self.parse_status not in ("parsed", "partial", "parse_error"):
+            raise ValueError(f"invalid parse_status: {self.parse_status}")
+        if len(self.parsed_fields_hash) != 64:
+            raise ValueError("parsed_fields_hash must be a SHA-256 hex digest")
+        if not self.parser_version:
+            raise ValueError("parser_version is required")
 
 
 @dataclass(frozen=True)

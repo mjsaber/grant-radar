@@ -1,6 +1,9 @@
+import json
+
 from grant_radar.config import AppPaths
 from grant_radar.db import connect
-from grant_radar.models import EligibilityRule, RawRecord, ResearchProfile
+
+from grant_radar.models import EligibilityRule, HistoricalAward, RawRecord, ResearchProfile
 from grant_radar.profiles import (
     ProfileNotFoundError,
     profile_content_signature,
@@ -85,6 +88,220 @@ class RawRecordRepository:
         if row is None:
             raise KeyError(f"raw record not found: {record_id}")
         return RawRecord(*row)
+
+
+def historical_award_from_row(row) -> HistoricalAward:
+    return HistoricalAward(
+        raw_record_id=row[0],
+        source_system=row[1],
+        source_record_id=row[2],
+        official_url=row[3],
+        title=row[4],
+        abstract=row[5],
+        agency=row[6],
+        institute_or_division=row[7],
+        program=row[8],
+        mechanism_or_award_type=row[9],
+        opportunity_number=row[10],
+        study_section=row[11],
+        program_officers_json=tuple(json.loads(row[12])),
+        pi_names_json=tuple(json.loads(row[13])),
+        awardee=row[14],
+        start_date=row[15],
+        end_date=row[16],
+        fiscal_year=row[17],
+        amount=row[18],
+        parsed_fields_hash=row[19],
+        parser_version=row[20],
+        parse_status=row[21],
+        parse_notes=row[22],
+    )
+
+
+class HistoricalAwardRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert(self, award: HistoricalAward) -> int:
+        with connect(self.paths) as connection:
+            exact = connection.execute(
+                """
+                select id, is_current
+                from historical_awards
+                where source_system = ?
+                  and source_record_id = ?
+                  and parsed_fields_hash = ?
+                  and parser_version = ?
+                """,
+                (
+                    award.source_system,
+                    award.source_record_id,
+                    award.parsed_fields_hash,
+                    award.parser_version,
+                ),
+            ).fetchone()
+            if exact is not None and exact[1] == 1:
+                return int(exact[0])
+
+            connection.execute(
+                """
+                update historical_awards
+                set is_current = 0,
+                    superseded_at = current_timestamp
+                where source_system = ?
+                  and source_record_id = ?
+                  and is_current = 1
+                """,
+                (award.source_system, award.source_record_id),
+            )
+
+            if exact is not None:
+                connection.execute(
+                    """
+                    update historical_awards
+                    set is_current = 1,
+                        superseded_at = null
+                    where id = ?
+                    """,
+                    (exact[0],),
+                )
+                return int(exact[0])
+
+            connection.execute(
+                """
+                insert into historical_awards (
+                    raw_record_id,
+                    source_system,
+                    source_record_id,
+                    official_url,
+                    title,
+                    abstract,
+                    agency,
+                    institute_or_division,
+                    program,
+                    mechanism_or_award_type,
+                    opportunity_number,
+                    study_section,
+                    program_officers_json,
+                    pi_names_json,
+                    awardee,
+                    start_date,
+                    end_date,
+                    fiscal_year,
+                    amount,
+                    parsed_fields_hash,
+                    parser_version,
+                    parse_status,
+                    parse_notes,
+                    is_current
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    award.raw_record_id,
+                    award.source_system,
+                    award.source_record_id,
+                    award.official_url,
+                    award.title,
+                    award.abstract,
+                    award.agency,
+                    award.institute_or_division,
+                    award.program,
+                    award.mechanism_or_award_type,
+                    award.opportunity_number,
+                    award.study_section,
+                    json.dumps(list(award.program_officers_json), sort_keys=True),
+                    json.dumps(list(award.pi_names_json), sort_keys=True),
+                    award.awardee,
+                    award.start_date,
+                    award.end_date,
+                    award.fiscal_year,
+                    award.amount,
+                    award.parsed_fields_hash,
+                    award.parser_version,
+                    award.parse_status,
+                    award.parse_notes,
+                    1,
+                ),
+            )
+            row = connection.execute(
+                """
+                select id
+                from historical_awards
+                where source_system = ?
+                  and source_record_id = ?
+                  and parsed_fields_hash = ?
+                  and parser_version = ?
+                """,
+                (
+                    award.source_system,
+                    award.source_record_id,
+                    award.parsed_fields_hash,
+                    award.parser_version,
+                ),
+            ).fetchone()
+        return int(row[0])
+
+    def list_current(self) -> list[HistoricalAward]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    raw_record_id,
+                    source_system,
+                    source_record_id,
+                    official_url,
+                    title,
+                    abstract,
+                    agency,
+                    institute_or_division,
+                    program,
+                    mechanism_or_award_type,
+                    opportunity_number,
+                    study_section,
+                    program_officers_json,
+                    pi_names_json,
+                    awardee,
+                    start_date,
+                    end_date,
+                    fiscal_year,
+                    amount,
+                    parsed_fields_hash,
+                    parser_version,
+                    parse_status,
+                    parse_notes
+                from historical_awards
+                where is_current = 1
+                order by source_system, source_record_id
+                """
+            ).fetchall()
+        return [historical_award_from_row(row) for row in rows]
+
+    def count_current(self, source_system: str, source_record_id: str) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select count(*)
+                from historical_awards
+                where source_system = ?
+                  and source_record_id = ?
+                  and is_current = 1
+                """,
+                (source_system, source_record_id),
+            ).fetchone()
+        return int(row[0])
+
+    def count_all(self, source_system: str, source_record_id: str) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select count(*)
+                from historical_awards
+                where source_system = ?
+                  and source_record_id = ?
+                """,
+                (source_system, source_record_id),
+            ).fetchone()
+        return int(row[0])
 
 
 class EligibilityRuleRepository:

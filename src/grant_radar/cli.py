@@ -5,6 +5,7 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
+from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
 from grant_radar.profiles import ProfileNotFoundError, load_research_profile_json
 from grant_radar.repositories import ResearchProfileRepository
 from grant_radar.score_weights_seed import seed_default_score_weights
@@ -33,7 +34,32 @@ def build_parser() -> argparse.ArgumentParser:
     check_profile = profile_subparsers.add_parser("check")
     check_profile.add_argument("--repo-root", required=True)
 
+    historical_awards = subparsers.add_parser("historical-awards")
+    historical_subparsers = historical_awards.add_subparsers(
+        dest="historical_awards_command", required=True
+    )
+
+    fetch_nih = historical_subparsers.add_parser("fetch-nih")
+    fetch_nih.add_argument("--repo-root", required=True)
+    fetch_nih.add_argument(
+        "--fiscal-years",
+        default=",".join(str(year) for year in DEFAULT_FISCAL_YEARS),
+    )
+    fetch_nih.add_argument("--max-pages", type=int, default=None)
+    fetch_nih.add_argument("--page-size", type=int, default=500)
+    fetch_nih.add_argument("--dry-run", action="store_true")
+
     return parser
+
+
+def parse_fiscal_years(value: str) -> tuple[int, ...]:
+    try:
+        years = tuple(int(part.strip()) for part in value.split(",") if part.strip())
+    except ValueError as error:
+        raise ValueError(f"invalid fiscal years: {value}") from error
+    if not years:
+        raise ValueError("at least one fiscal year is required")
+    return years
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -72,6 +98,46 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
             print(profile.profile_id)
+            return 0
+
+    if args.command == "historical-awards":
+        paths = AppPaths.from_repo_root(Path(args.repo_root))
+        initialize_storage(paths)
+
+        if args.historical_awards_command == "fetch-nih":
+            try:
+                fiscal_years = parse_fiscal_years(args.fiscal_years)
+                summary = run_nih_reporter_fetch(
+                    paths,
+                    fiscal_years=fiscal_years,
+                    max_pages=args.max_pages,
+                    page_size=args.page_size,
+                    dry_run=args.dry_run,
+                )
+            except (ValueError, ProfileNotFoundError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+
+            mode = "dry run" if args.dry_run else "fetch"
+            print(
+                f"NIH RePORTER {mode}: profile={summary.profile_id} "
+                f"queries={summary.queries_planned} "
+                f"skipped={len(summary.query_families_skipped)} "
+                f"pages={summary.pages_fetched} "
+                f"projects={summary.projects_seen} "
+                f"raw_records={summary.raw_records_written} "
+                f"awards_parsed={summary.awards_parsed} "
+                f"awards_partial={summary.awards_partial} "
+                f"parse_errors={summary.awards_parse_errors}"
+            )
+            if summary.query_family_names:
+                print("planned query families: " + ", ".join(summary.query_family_names))
+            if summary.query_families_skipped:
+                print("skipped query families: " + ", ".join(summary.query_families_skipped))
+            if summary.errors:
+                for error in summary.errors:
+                    print(error, file=sys.stderr)
+                return 1
             return 0
 
     parser.error(f"unknown command: {args.command}")
