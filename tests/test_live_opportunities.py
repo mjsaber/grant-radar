@@ -7,6 +7,7 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.models import LiveOpportunity, OpportunityAlias, OpportunityGroup, RawRecord
+from grant_radar.live_opportunities import assign_group_for_opportunity
 from grant_radar.repositories import (
     LiveOpportunityRepository,
     OpportunityGroupRepository,
@@ -137,3 +138,39 @@ class LiveOpportunityStorageTests(unittest.TestCase):
         self.assertEqual(len(aliases), 1)
         self.assertEqual(aliases[0].source_system, "grants_gov")
         self.assertEqual(aliases[0].confidence, 1.0)
+
+
+class OpportunityGroupingIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.paths = AppPaths.from_repo_root(Path(self.tmpdir.name))
+        initialize_database(self.paths)
+        self.raw_id = RawRecordRepository(self.paths).upsert(sample_raw_record())
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_assign_group_for_opportunity_aliases_duplicate_sources(self):
+        opportunity_repository = LiveOpportunityRepository(self.paths)
+        first = dataclasses.replace(
+            sample_opportunity(self.raw_id),
+            source_system="grants_gov",
+            source_record_id="123456",
+            title="RFA-CA-26-001 Nanotechnology Cancer Interventions",
+        )
+        second = dataclasses.replace(
+            sample_opportunity(self.raw_id),
+            source_system="nih_guide",
+            source_record_id="RFA-CA-26-001",
+            official_url="https://grants.nih.gov/grants/guide/rfa-files/RFA-CA-26-001.html",
+            title="RFA-CA-26-001 Nanotechnology Cancer Interventions",
+        )
+        first_id = opportunity_repository.upsert(first)
+        second_id = opportunity_repository.upsert(second)
+
+        first_group = assign_group_for_opportunity(self.paths, first_id, first)
+        second_group = assign_group_for_opportunity(self.paths, second_id, second)
+        aliases = OpportunityGroupRepository(self.paths).list_aliases(first_group)
+
+        self.assertEqual(first_group, second_group)
+        self.assertEqual({alias.live_opportunity_id for alias in aliases}, {first_id, second_id})
