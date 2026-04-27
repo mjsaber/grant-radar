@@ -6,6 +6,7 @@ from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.profiles import profile_from_dict
 from grant_radar.repositories import ResearchProfileRepository
+from grant_radar.db import connect
 from grant_radar.rss_live_sources import (
     parse_nih_guide_item,
     parse_nsf_due_date_item,
@@ -142,3 +143,39 @@ class RssLiveSourceTests(unittest.TestCase):
             self.assertEqual(client.requests, [])
             self.assertEqual(summary.sources_fetched, 0)
             self.assertEqual(summary.items_seen, 0)
+
+    def test_rss_runner_stores_diagnostic_raw_record_for_invalid_feed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            summary = run_rss_live_source(
+                paths,
+                source_name="nih_guide",
+                feed_url="https://grants.nih.gov/grants/guide/newsfeed/fundingopps.xml",
+                parser=parse_nih_guide_item,
+                client=FakeRssClient(b"<rss><channel>"),
+                fetched_at="2026-04-27T12:00:00Z",
+                dry_run=False,
+            )
+
+            with connect(paths) as connection:
+                row = connection.execute(
+                    """
+                    select source_record_id, source_status, official_url
+                    from raw_records
+                    where source_system = ?
+                    """,
+                    ("nih_guide",),
+                ).fetchone()
+
+        self.assertEqual(summary.sources_fetched, 1)
+        self.assertEqual(summary.items_seen, 0)
+        self.assertEqual(summary.raw_records_written, 1)
+        self.assertEqual(summary.parse_errors, 1)
+        self.assertTrue(row[0].startswith("feed:"))
+        self.assertEqual(row[1], "parse_error")
+        self.assertEqual(
+            row[2], "https://grants.nih.gov/grants/guide/newsfeed/fundingopps.xml"
+        )

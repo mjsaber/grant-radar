@@ -73,6 +73,7 @@ class OpportunityIdentityTests(unittest.TestCase):
     def test_group_key_uses_url_when_no_number_exists(self):
         result = group_key_for_opportunity(
             opportunity(
+                source_system="nih_guide",
                 source_record_id="abc",
                 official_url="https://example.gov/path/opportunity?utm=x",
                 title="Nanomedicine Delivery Program",
@@ -82,6 +83,21 @@ class OpportunityIdentityTests(unittest.TestCase):
         self.assertEqual(result.canonical_key, "url:https://example.gov/path/opportunity")
         self.assertEqual(result.match_basis, "canonical_url")
         self.assertEqual(result.confidence, 0.9)
+
+    def test_grants_gov_group_key_uses_opportunity_number_before_internal_id(self):
+        result = group_key_for_opportunity(
+            opportunity(
+                source_system="grants_gov",
+                source_record_id="354058",
+                official_url="https://www.grants.gov/search-results-detail/354058",
+                title="Generic Federal Translational Program",
+                mechanism="O-BJA-2026-001",
+            )
+        )
+
+        self.assertEqual(result.canonical_key, "source_number:O-BJA-2026-001")
+        self.assertEqual(result.match_basis, "source_number")
+        self.assertEqual(result.confidence, 0.95)
 
     def test_group_key_uses_title_close_date_when_url_is_unstable(self):
         result = group_key_for_opportunity(

@@ -190,10 +190,45 @@ def run_rss_live_source(
 
     fetched_at = fetched_at or utc_now_timestamp()
     active_client = client or RssClient()
-    items = parse_rss_items(active_client.fetch(feed_url))
+    body = active_client.fetch(feed_url)
+    raw_repository = RawRecordRepository(paths)
+    try:
+        items = parse_rss_items(body)
+    except ET.ParseError as error:
+        raw_payload = write_raw_payload(
+            paths,
+            source_name,
+            fetched_at,
+            body,
+            "application/rss+xml",
+        )
+        source_record_id = (
+            "feed:" + hashlib.sha256(feed_url.encode("utf-8")).hexdigest()[:16]
+        )
+        raw_record_id = raw_repository.upsert(
+            RawRecord(
+                source_system=source_name,
+                source_record_id=source_record_id,
+                official_url=feed_url,
+                fetched_at=fetched_at,
+                retrieval_query=stable_json({"feed_url": feed_url}),
+                raw_payload_path=relative_raw_path(paths, raw_payload.path),
+                parsed_fields_hash=None,
+                parser_version=f"{source_name}:v1",
+                source_status="parse_error",
+                content_sha256=raw_payload.content_sha256,
+            )
+        )
+        return LiveFetchSummary(
+            profile_id=profile.profile_id,
+            sources_planned=(source_name,),
+            sources_fetched=1,
+            raw_records_written=1 if raw_record_id else 0,
+            parse_errors=1,
+            errors=(f"{source_name}: invalid RSS XML: {error}",),
+        )
     matched_items = [item for item in items if item_matches_profile(item, profile)]
 
-    raw_repository = RawRecordRepository(paths)
     opportunity_repository = LiveOpportunityRepository(paths)
     raw_record_ids_written: set[int] = set()
     opportunities_parsed = 0

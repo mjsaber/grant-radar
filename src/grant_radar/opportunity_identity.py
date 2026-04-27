@@ -82,6 +82,13 @@ def group_key_for_opportunity(
             match_basis="opportunity_number",
             confidence=1.0,
         )
+    if opportunity.source_system == "grants_gov" and opportunity.mechanism:
+        return OpportunityGroupKey(
+            canonical_key=f"source_number:{opportunity.mechanism.strip().upper()}",
+            canonical_opportunity_number=opportunity.mechanism.strip().upper(),
+            match_basis="source_number",
+            confidence=0.95,
+        )
     if opportunity.source_system == "grants_gov" and opportunity.source_record_id:
         return OpportunityGroupKey(
             canonical_key=f"source_number:grants_gov:{opportunity.source_record_id}",
