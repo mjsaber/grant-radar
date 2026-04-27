@@ -44,3 +44,17 @@ class ScoreBreakdown:
             + self.deadline_effort_score * weights.deadline_effort_weight
         )
         return round(max(0.0, weighted - self.risk_penalty), 2)
+
+
+@dataclass(frozen=True)
+class EligibilityRule:
+    rule_id: str
+    rule_version: str
+    track: str
+    agencies: tuple[str, ...]
+    mechanisms: tuple[str, ...]
+    condition: str
+    outcome: str
+    severity: str
+    official_policy_url: str
+    manual_confirmation_required: bool
