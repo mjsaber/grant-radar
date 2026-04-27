@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from grant_radar.time_utils import validate_utc_timestamp
 
@@ -94,3 +94,30 @@ class EligibilityRule:
             raise ValueError("eligibility rule must target at least one agency")
         if not self.mechanisms:
             raise ValueError("eligibility rule must target at least one mechanism")
+
+
+@dataclass(frozen=True)
+class ResearchProfile:
+    profile_id: str
+    generated_at: str
+    wiki_commit: str
+    generator_version: str
+    topic_terms: tuple[str, ...]
+    query_families: tuple[dict[str, Any], ...]
+    source_refs: tuple[str, ...]
+    embedding_refs: tuple[str, ...]
+    academic_track: dict[str, Any]
+    startup_track: dict[str, Any]
+    eligibility_refs: tuple[str, ...]
+    negative_filters: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        validate_utc_timestamp(self.generated_at)
+        if not self.profile_id:
+            raise ValueError("profile_id is required")
+        if not self.wiki_commit:
+            raise ValueError("wiki_commit is required")
+        if not self.generator_version:
+            raise ValueError("generator_version is required")
+        if not self.source_refs:
+            raise ValueError("at least one source_ref is required")
