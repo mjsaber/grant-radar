@@ -77,6 +77,96 @@ class HistoricalAward:
 
 
 @dataclass(frozen=True)
+class LiveOpportunity:
+    raw_record_id: int
+    source_system: str
+    source_record_id: str
+    official_url: str
+    title: str
+    synopsis: str | None
+    agency: str | None
+    mechanism: str | None
+    applicant_types_json: tuple[str, ...]
+    eligibility_text: str | None
+    posted_date: str | None
+    close_date: str | None
+    status: str
+    parsed_fields_hash: str
+    parser_version: str
+    parse_status: ParseStatus
+    parse_notes: str | None
+
+    def __post_init__(self) -> None:
+        if self.raw_record_id < 0:
+            raise ValueError("raw_record_id must be non-negative")
+        if not self.source_system:
+            raise ValueError("source_system is required")
+        if not self.source_record_id:
+            raise ValueError("source_record_id is required")
+        if not self.official_url.startswith(("http://", "https://")):
+            raise ValueError(f"official_url must be an HTTP URL: {self.official_url}")
+        if not self.title:
+            raise ValueError("title is required")
+        if not self.status:
+            raise ValueError("status is required")
+        if len(self.parsed_fields_hash) != 64:
+            raise ValueError("parsed_fields_hash must be a SHA-256 hex digest")
+        if not self.parser_version:
+            raise ValueError("parser_version is required")
+        if self.parse_status not in ("parsed", "partial", "parse_error"):
+            raise ValueError(f"invalid parse_status: {self.parse_status}")
+
+
+@dataclass(frozen=True)
+class OpportunityGroup:
+    group_id: str
+    canonical_key: str
+    canonical_opportunity_number: str | None
+    agency: str | None
+    title: str
+    status: str
+
+    def __post_init__(self) -> None:
+        if not self.group_id:
+            raise ValueError("group_id is required")
+        if not self.canonical_key:
+            raise ValueError("canonical_key is required")
+        if not self.title:
+            raise ValueError("title is required")
+        if not self.status:
+            raise ValueError("status is required")
+
+
+@dataclass(frozen=True)
+class OpportunityAlias:
+    group_id: str
+    live_opportunity_id: int
+    source_system: str
+    source_record_id: str
+    match_basis: str
+    confidence: float
+
+    def __post_init__(self) -> None:
+        if not self.group_id:
+            raise ValueError("group_id is required")
+        if self.live_opportunity_id < 1:
+            raise ValueError("live_opportunity_id must be positive")
+        if not self.source_system:
+            raise ValueError("source_system is required")
+        if not self.source_record_id:
+            raise ValueError("source_record_id is required")
+        if self.match_basis not in (
+            "opportunity_number",
+            "source_number",
+            "canonical_url",
+            "title_close_date",
+        ):
+            raise ValueError(f"invalid match_basis: {self.match_basis}")
+        if self.confidence < 0 or self.confidence > 1:
+            raise ValueError("confidence must be between 0 and 1")
+
+
+@dataclass(frozen=True)
 class ScoreWeights:
     version_id: str
     scientific_fit_weight: float

@@ -1,0 +1,139 @@
+import dataclasses
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from grant_radar.config import AppPaths
+from grant_radar.db import initialize_database
+from grant_radar.models import LiveOpportunity, OpportunityAlias, OpportunityGroup, RawRecord
+from grant_radar.repositories import (
+    LiveOpportunityRepository,
+    OpportunityGroupRepository,
+    RawRecordRepository,
+)
+
+
+def sample_raw_record() -> RawRecord:
+    return RawRecord(
+        source_system="grants_gov",
+        source_record_id="123456",
+        official_url="https://www.grants.gov/search-results-detail/123456",
+        fetched_at="2026-04-27T12:00:00Z",
+        retrieval_query='{"keyword":"nanomedicine"}',
+        raw_payload_path="raw/grants_gov/aa/item.json",
+        parsed_fields_hash="a" * 64,
+        parser_version="grants-gov:v1",
+        source_status="parsed",
+        content_sha256="b" * 64,
+    )
+
+
+def sample_opportunity(raw_record_id: int) -> LiveOpportunity:
+    return LiveOpportunity(
+        raw_record_id=raw_record_id,
+        source_system="grants_gov",
+        source_record_id="123456",
+        official_url="https://www.grants.gov/search-results-detail/123456",
+        title="Toward Translation of Nanotechnology Cancer Interventions",
+        synopsis="Supports translational nanotechnology cancer interventions.",
+        agency="NIH",
+        mechanism="R01",
+        applicant_types_json=("Higher Education",),
+        eligibility_text="Public and private institutions of higher education are eligible.",
+        posted_date="2026-04-20",
+        close_date="2026-06-30",
+        status="posted",
+        parsed_fields_hash="a" * 64,
+        parser_version="grants-gov:v1",
+        parse_status="parsed",
+        parse_notes=None,
+    )
+
+
+class LiveOpportunityStorageTests(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.paths = AppPaths.from_repo_root(Path(self.tmpdir.name))
+        initialize_database(self.paths)
+        self.raw_id = RawRecordRepository(self.paths).upsert(sample_raw_record())
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_schema_has_grouping_tables(self):
+        with sqlite3.connect(self.paths.database_path) as connection:
+            rows = connection.execute(
+                "select name from sqlite_master where type = 'table'"
+            ).fetchall()
+        table_names = {row[0] for row in rows}
+        self.assertIn("opportunity_groups", table_names)
+        self.assertIn("opportunity_aliases", table_names)
+
+    def test_live_opportunity_repository_inserts_current_row(self):
+        repository = LiveOpportunityRepository(self.paths)
+
+        opportunity_id = repository.upsert(sample_opportunity(self.raw_id))
+        loaded = repository.list_current()
+
+        self.assertGreater(opportunity_id, 0)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0].source_record_id, "123456")
+        self.assertEqual(loaded[0].applicant_types_json, ("Higher Education",))
+
+    def test_live_opportunity_repository_is_idempotent_for_same_hash(self):
+        repository = LiveOpportunityRepository(self.paths)
+
+        first_id = repository.upsert(sample_opportunity(self.raw_id))
+        second_id = repository.upsert(sample_opportunity(self.raw_id))
+
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(repository.count_current("grants_gov", "123456"), 1)
+        self.assertEqual(repository.count_all("grants_gov", "123456"), 1)
+
+    def test_live_opportunity_repository_supersedes_changed_hash(self):
+        repository = LiveOpportunityRepository(self.paths)
+        repository.upsert(sample_opportunity(self.raw_id))
+        changed = dataclasses.replace(
+            sample_opportunity(self.raw_id),
+            title="Changed title",
+            parsed_fields_hash="c" * 64,
+        )
+
+        changed_id = repository.upsert(changed)
+        loaded = repository.list_current()
+
+        self.assertGreater(changed_id, 0)
+        self.assertEqual(repository.count_current("grants_gov", "123456"), 1)
+        self.assertEqual(repository.count_all("grants_gov", "123456"), 2)
+        self.assertEqual(loaded[0].title, "Changed title")
+
+    def test_group_repository_creates_group_and_alias(self):
+        opportunity_repository = LiveOpportunityRepository(self.paths)
+        opportunity_id = opportunity_repository.upsert(sample_opportunity(self.raw_id))
+        group_repository = OpportunityGroupRepository(self.paths)
+        group = OpportunityGroup(
+            group_id="grp_rfa_ca_26_001",
+            canonical_key="number:RFA-CA-26-001",
+            canonical_opportunity_number="RFA-CA-26-001",
+            agency="NIH",
+            title="Toward Translation of Nanotechnology Cancer Interventions",
+            status="posted",
+        )
+        alias = OpportunityAlias(
+            group_id=group.group_id,
+            live_opportunity_id=opportunity_id,
+            source_system="grants_gov",
+            source_record_id="123456",
+            match_basis="opportunity_number",
+            confidence=1.0,
+        )
+
+        stored_group_id = group_repository.upsert_group(group)
+        group_repository.upsert_alias(alias)
+        aliases = group_repository.list_aliases(stored_group_id)
+
+        self.assertEqual(stored_group_id, group.group_id)
+        self.assertEqual(len(aliases), 1)
+        self.assertEqual(aliases[0].source_system, "grants_gov")
+        self.assertEqual(aliases[0].confidence, 1.0)

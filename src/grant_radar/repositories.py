@@ -3,7 +3,15 @@ import json
 from grant_radar.config import AppPaths
 from grant_radar.db import connect
 
-from grant_radar.models import EligibilityRule, HistoricalAward, RawRecord, ResearchProfile
+from grant_radar.models import (
+    EligibilityRule,
+    HistoricalAward,
+    LiveOpportunity,
+    OpportunityAlias,
+    OpportunityGroup,
+    RawRecord,
+    ResearchProfile,
+)
 from grant_radar.profiles import (
     ProfileNotFoundError,
     profile_content_signature,
@@ -302,6 +310,282 @@ class HistoricalAwardRepository:
                 (source_system, source_record_id),
             ).fetchone()
         return int(row[0])
+
+
+def live_opportunity_from_row(row) -> LiveOpportunity:
+    return LiveOpportunity(
+        raw_record_id=row[0],
+        source_system=row[1],
+        source_record_id=row[2],
+        official_url=row[3],
+        title=row[4],
+        synopsis=row[5],
+        agency=row[6],
+        mechanism=row[7],
+        applicant_types_json=tuple(json.loads(row[8])),
+        eligibility_text=row[9],
+        posted_date=row[10],
+        close_date=row[11],
+        status=row[12],
+        parsed_fields_hash=row[13],
+        parser_version=row[14],
+        parse_status=row[15],
+        parse_notes=row[16],
+    )
+
+
+class LiveOpportunityRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert(self, opportunity: LiveOpportunity) -> int:
+        with connect(self.paths) as connection:
+            exact = connection.execute(
+                """
+                select id, is_current
+                from live_opportunities
+                where source_system = ?
+                  and source_record_id = ?
+                  and parsed_fields_hash = ?
+                  and parser_version = ?
+                """,
+                (
+                    opportunity.source_system,
+                    opportunity.source_record_id,
+                    opportunity.parsed_fields_hash,
+                    opportunity.parser_version,
+                ),
+            ).fetchone()
+            if exact is not None and exact[1] == 1:
+                return int(exact[0])
+
+            connection.execute(
+                """
+                update live_opportunities
+                set is_current = 0,
+                    superseded_at = current_timestamp
+                where source_system = ?
+                  and source_record_id = ?
+                  and is_current = 1
+                """,
+                (opportunity.source_system, opportunity.source_record_id),
+            )
+
+            if exact is not None:
+                connection.execute(
+                    """
+                    update live_opportunities
+                    set is_current = 1,
+                        superseded_at = null
+                    where id = ?
+                    """,
+                    (exact[0],),
+                )
+                return int(exact[0])
+
+            connection.execute(
+                """
+                insert into live_opportunities (
+                    raw_record_id,
+                    source_system,
+                    source_record_id,
+                    official_url,
+                    title,
+                    synopsis,
+                    agency,
+                    mechanism,
+                    applicant_types_json,
+                    eligibility_text,
+                    posted_date,
+                    close_date,
+                    status,
+                    parsed_fields_hash,
+                    parser_version,
+                    parse_status,
+                    parse_notes,
+                    is_current
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    opportunity.raw_record_id,
+                    opportunity.source_system,
+                    opportunity.source_record_id,
+                    opportunity.official_url,
+                    opportunity.title,
+                    opportunity.synopsis,
+                    opportunity.agency,
+                    opportunity.mechanism,
+                    json.dumps(list(opportunity.applicant_types_json), sort_keys=True),
+                    opportunity.eligibility_text,
+                    opportunity.posted_date,
+                    opportunity.close_date,
+                    opportunity.status,
+                    opportunity.parsed_fields_hash,
+                    opportunity.parser_version,
+                    opportunity.parse_status,
+                    opportunity.parse_notes,
+                    1,
+                ),
+            )
+            row = connection.execute(
+                """
+                select id
+                from live_opportunities
+                where source_system = ?
+                  and source_record_id = ?
+                  and parsed_fields_hash = ?
+                  and parser_version = ?
+                """,
+                (
+                    opportunity.source_system,
+                    opportunity.source_record_id,
+                    opportunity.parsed_fields_hash,
+                    opportunity.parser_version,
+                ),
+            ).fetchone()
+        return int(row[0])
+
+    def list_current(self) -> list[LiveOpportunity]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    raw_record_id,
+                    source_system,
+                    source_record_id,
+                    official_url,
+                    title,
+                    synopsis,
+                    agency,
+                    mechanism,
+                    applicant_types_json,
+                    eligibility_text,
+                    posted_date,
+                    close_date,
+                    status,
+                    parsed_fields_hash,
+                    parser_version,
+                    parse_status,
+                    parse_notes
+                from live_opportunities
+                where is_current = 1
+                order by source_system, source_record_id
+                """
+            ).fetchall()
+        return [live_opportunity_from_row(row) for row in rows]
+
+    def count_current(self, source_system: str, source_record_id: str) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select count(*)
+                from live_opportunities
+                where source_system = ?
+                  and source_record_id = ?
+                  and is_current = 1
+                """,
+                (source_system, source_record_id),
+            ).fetchone()
+        return int(row[0])
+
+    def count_all(self, source_system: str, source_record_id: str) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select count(*)
+                from live_opportunities
+                where source_system = ?
+                  and source_record_id = ?
+                """,
+                (source_system, source_record_id),
+            ).fetchone()
+        return int(row[0])
+
+
+class OpportunityGroupRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert_group(self, group: OpportunityGroup) -> str:
+        with connect(self.paths) as connection:
+            connection.execute(
+                """
+                insert into opportunity_groups (
+                    group_id,
+                    canonical_key,
+                    canonical_opportunity_number,
+                    agency,
+                    title,
+                    status
+                ) values (?, ?, ?, ?, ?, ?)
+                on conflict(canonical_key) do update set
+                    canonical_opportunity_number = excluded.canonical_opportunity_number,
+                    agency = excluded.agency,
+                    title = excluded.title,
+                    status = excluded.status,
+                    updated_at = current_timestamp
+                """,
+                (
+                    group.group_id,
+                    group.canonical_key,
+                    group.canonical_opportunity_number,
+                    group.agency,
+                    group.title,
+                    group.status,
+                ),
+            )
+            row = connection.execute(
+                "select group_id from opportunity_groups where canonical_key = ?",
+                (group.canonical_key,),
+            ).fetchone()
+        return str(row[0])
+
+    def upsert_alias(self, alias: OpportunityAlias) -> None:
+        with connect(self.paths) as connection:
+            connection.execute(
+                """
+                insert into opportunity_aliases (
+                    group_id,
+                    live_opportunity_id,
+                    source_system,
+                    source_record_id,
+                    match_basis,
+                    confidence
+                ) values (?, ?, ?, ?, ?, ?)
+                on conflict(source_system, source_record_id) do update set
+                    group_id = excluded.group_id,
+                    live_opportunity_id = excluded.live_opportunity_id,
+                    match_basis = excluded.match_basis,
+                    confidence = excluded.confidence
+                """,
+                (
+                    alias.group_id,
+                    alias.live_opportunity_id,
+                    alias.source_system,
+                    alias.source_record_id,
+                    alias.match_basis,
+                    alias.confidence,
+                ),
+            )
+
+    def list_aliases(self, group_id: str) -> list[OpportunityAlias]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    group_id,
+                    live_opportunity_id,
+                    source_system,
+                    source_record_id,
+                    match_basis,
+                    confidence
+                from opportunity_aliases
+                where group_id = ?
+                order by source_system, source_record_id
+                """,
+                (group_id,),
+            ).fetchall()
+        return [OpportunityAlias(*row) for row in rows]
 
 
 class EligibilityRuleRepository:

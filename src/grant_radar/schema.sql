@@ -134,6 +134,34 @@ create unique index if not exists one_current_live_opportunity
 on live_opportunities(source_system, source_record_id)
 where is_current = 1;
 
+create table if not exists opportunity_groups (
+    group_id text primary key,
+    canonical_key text not null unique,
+    canonical_opportunity_number text,
+    agency text,
+    title text not null,
+    status text not null,
+    created_at text not null default current_timestamp,
+    updated_at text not null default current_timestamp
+);
+
+create table if not exists opportunity_aliases (
+    group_id text not null references opportunity_groups(group_id) on delete cascade,
+    live_opportunity_id integer not null references live_opportunities(id) on delete cascade,
+    source_system text not null,
+    source_record_id text not null,
+    match_basis text not null check(match_basis in (
+        'opportunity_number',
+        'source_number',
+        'canonical_url',
+        'title_close_date'
+    )),
+    confidence real not null check(confidence >= 0 and confidence <= 1),
+    created_at text not null default current_timestamp,
+    primary key(group_id, live_opportunity_id),
+    unique(source_system, source_record_id)
+);
+
 create table if not exists eligibility_rules (
     rule_id text not null,
     rule_version text not null,
