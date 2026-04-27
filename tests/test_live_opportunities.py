@@ -7,12 +7,18 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.models import LiveOpportunity, OpportunityAlias, OpportunityGroup, RawRecord
-from grant_radar.live_opportunities import assign_group_for_opportunity
+from grant_radar.live_opportunities import (
+    assign_group_for_opportunity,
+    run_live_opportunity_fetch,
+)
+from grant_radar.profiles import profile_from_dict
 from grant_radar.repositories import (
     LiveOpportunityRepository,
     OpportunityGroupRepository,
     RawRecordRepository,
+    ResearchProfileRepository,
 )
+from tests.test_grants_gov import VALID_PROFILE
 
 
 def sample_raw_record() -> RawRecord:
@@ -174,3 +180,43 @@ class OpportunityGroupingIntegrationTests(unittest.TestCase):
 
         self.assertEqual(first_group, second_group)
         self.assertEqual({alias.live_opportunity_id for alias in aliases}, {first_id, second_id})
+
+
+class LiveOpportunityRunnerTests(unittest.TestCase):
+    def test_runner_rejects_unknown_source_before_network(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            with self.assertRaises(ValueError) as error:
+                run_live_opportunity_fetch(paths, sources=("unknown",), dry_run=True)
+
+            self.assertIn("unknown live opportunity source: unknown", str(error.exception))
+
+    def test_runner_requires_profile_before_source_calls(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+
+            with self.assertRaises(Exception) as error:
+                run_live_opportunity_fetch(paths, sources=("grants_gov",), dry_run=True)
+
+            self.assertIn("No research profile found", str(error.exception))
+
+    def test_runner_dry_run_reports_selected_sources_without_writes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            summary = run_live_opportunity_fetch(
+                paths,
+                sources=("grants_gov", "nih_guide"),
+                dry_run=True,
+            )
+
+            self.assertEqual(summary.sources_planned, ("grants_gov", "nih_guide"))
+            self.assertEqual(summary.sources_fetched, 0)
+            self.assertEqual(summary.items_seen, 0)
+            self.assertFalse(paths.raw_dir.exists())
