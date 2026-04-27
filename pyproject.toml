@@ -1,0 +1,9 @@
+[project]
+name = "grant-radar"
+version = "0.1.0"
+description = "Local Grant Radar storage, matching, and dashboard system."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
