@@ -1,2 +1,4 @@
 .superpowers/
 .grant-radar/
+__pycache__/
+*.py[cod]
