@@ -8,6 +8,7 @@ from grant_radar.eligibility_seed import seed_default_eligibility_rules
 from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
 from grant_radar.profiles import ProfileNotFoundError, load_research_profile_json
 from grant_radar.repositories import ResearchProfileRepository
+from grant_radar.runtime_migration import migrate_legacy_runtime_to_test
 from grant_radar.score_weights_seed import seed_default_score_weights
 
 
@@ -23,16 +24,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_storage = subparsers.add_parser("init-storage")
     init_storage.add_argument("--repo-root", required=True)
+    init_storage.add_argument("--env", choices=("test", "prod"), default="test")
+
+    migrate_runtime = subparsers.add_parser("migrate-legacy-runtime")
+    migrate_runtime.add_argument("--repo-root", required=True)
 
     profile = subparsers.add_parser("profile")
     profile_subparsers = profile.add_subparsers(dest="profile_command", required=True)
 
     import_profile = profile_subparsers.add_parser("import")
     import_profile.add_argument("--repo-root", required=True)
+    import_profile.add_argument("--env", choices=("test", "prod"), default="test")
     import_profile.add_argument("--profile-json", required=True)
 
     check_profile = profile_subparsers.add_parser("check")
     check_profile.add_argument("--repo-root", required=True)
+    check_profile.add_argument("--env", choices=("test", "prod"), default="test")
 
     historical_awards = subparsers.add_parser("historical-awards")
     historical_subparsers = historical_awards.add_subparsers(
@@ -41,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     fetch_nih = historical_subparsers.add_parser("fetch-nih")
     fetch_nih.add_argument("--repo-root", required=True)
+    fetch_nih.add_argument("--env", choices=("test", "prod"), default="test")
     fetch_nih.add_argument(
         "--fiscal-years",
         default=",".join(str(year) for year in DEFAULT_FISCAL_YEARS),
@@ -67,13 +75,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "init-storage":
-        paths = AppPaths.from_repo_root(Path(args.repo_root))
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
         initialize_storage(paths)
         print(f"initialized {paths.database_path}")
         return 0
 
+    if args.command == "migrate-legacy-runtime":
+        try:
+            result = migrate_legacy_runtime_to_test(Path(args.repo_root))
+        except RuntimeError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        print(f"moved {result.moved_count} legacy runtime paths")
+        for source, destination in result.moved_paths:
+            print(f"{source} -> {destination}")
+        return 0
+
     if args.command == "profile":
-        paths = AppPaths.from_repo_root(Path(args.repo_root))
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
         initialize_storage(paths)
         repository = ResearchProfileRepository(paths)
 
@@ -101,10 +120,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     if args.command == "historical-awards":
-        paths = AppPaths.from_repo_root(Path(args.repo_root))
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
         initialize_storage(paths)
 
         if args.historical_awards_command == "fetch-nih":
+            if args.env == "prod":
+                print(
+                    "production fetches are disabled during test phase",
+                    file=sys.stderr,
+                )
+                return 1
             try:
                 fiscal_years = parse_fiscal_years(args.fiscal_years)
                 summary = run_nih_reporter_fetch(

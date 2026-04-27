@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 class CliTests(unittest.TestCase):
-    def test_init_storage_command_creates_database(self):
+    def test_init_storage_command_creates_test_database_by_default(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             result = subprocess.run(
                 [
@@ -26,10 +26,40 @@ class CliTests(unittest.TestCase):
                 env={**os.environ, "PYTHONPATH": "src"},
             )
 
-            database_path = Path(tmpdir) / ".grant-radar" / "grant-radar.sqlite3"
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3"
+            )
+            legacy_database_path = Path(tmpdir) / ".grant-radar" / "grant-radar.sqlite3"
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("initialized", result.stdout)
+            self.assertTrue(database_path.exists())
+            self.assertFalse(legacy_database_path.exists())
+
+    def test_init_storage_command_can_create_prod_database(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "init-storage",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "prod" / "grant-radar.sqlite3"
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(database_path.exists())
 
     def test_init_storage_command_is_idempotent(self):
@@ -58,7 +88,9 @@ class CliTests(unittest.TestCase):
                 env={**os.environ, "PYTHONPATH": "src"},
             )
 
-            database_path = Path(tmpdir) / ".grant-radar" / "grant-radar.sqlite3"
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3"
+            )
             with sqlite3.connect(database_path) as connection:
                 rule_count = connection.execute(
                     "select count(*) from eligibility_rules"
@@ -99,6 +131,31 @@ class CliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Run profile import", result.stderr)
 
+    def test_fetch_nih_rejects_prod_environment_before_profile_or_network(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nih",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production fetches are disabled", result.stderr)
+        self.assertNotIn("Run profile import", result.stderr)
+
     def test_fetch_nih_dry_run_reports_planned_queries_without_raw_writes(self):
         profile_payload = {
             "profile_id": "deer-profile-2026-04-26",
@@ -132,6 +189,8 @@ class CliTests(unittest.TestCase):
                     "import",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                     "--profile-json",
                     str(profile_path),
                 ],
@@ -150,6 +209,8 @@ class CliTests(unittest.TestCase):
                     "fetch-nih",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                     "--fiscal-years",
                     "2022,2023",
                     "--max-pages",
@@ -164,7 +225,9 @@ class CliTests(unittest.TestCase):
                 env={**os.environ, "PYTHONPATH": "src"},
             )
 
-            database_path = Path(tmpdir) / ".grant-radar" / "grant-radar.sqlite3"
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3"
+            )
             with sqlite3.connect(database_path) as connection:
                 raw_count = connection.execute(
                     "select count(*) from raw_records"

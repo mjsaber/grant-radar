@@ -34,6 +34,8 @@ class ProfileCliTests(unittest.TestCase):
                     "init-storage",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                 ],
                 check=True,
                 capture_output=True,
@@ -50,6 +52,8 @@ class ProfileCliTests(unittest.TestCase):
                     "check",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                 ],
                 check=False,
                 capture_output=True,
@@ -73,6 +77,8 @@ class ProfileCliTests(unittest.TestCase):
                     "import",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                     "--profile-json",
                     str(profile_path),
                 ],
@@ -90,17 +96,24 @@ class ProfileCliTests(unittest.TestCase):
                     "check",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                 ],
                 check=False,
                 capture_output=True,
                 text=True,
                 env={**os.environ, "PYTHONPATH": "src"},
             )
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3"
+            )
+            database_exists = database_path.exists()
 
         self.assertEqual(import_result.returncode, 0, import_result.stderr)
         self.assertIn("imported deer-profile-2026-04-26", import_result.stdout)
         self.assertEqual(check_result.returncode, 0, check_result.stderr)
         self.assertIn("deer-profile-2026-04-26", check_result.stdout)
+        self.assertTrue(database_exists)
 
     def test_profile_import_reports_conflicting_profile_without_traceback(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -120,6 +133,8 @@ class ProfileCliTests(unittest.TestCase):
                     "import",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                     "--profile-json",
                     str(first_profile_path),
                 ],
@@ -137,6 +152,8 @@ class ProfileCliTests(unittest.TestCase):
                     "import",
                     "--repo-root",
                     tmpdir,
+                    "--env",
+                    "test",
                     "--profile-json",
                     str(changed_profile_path),
                 ],
