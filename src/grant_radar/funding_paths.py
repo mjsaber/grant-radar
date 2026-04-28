@@ -269,6 +269,7 @@ def run_funding_path_mine(
     builder = FundingPathBuilder(generated_at=generated_at)
     funding_paths, skipped = builder.build(awards_with_raw, min_awards=min_awards)
     repository = FundingPathRepository(paths)
+    repository.delete_by_version(builder.path_miner_version)
     written = 0
     for path in funding_paths:
         repository.upsert(path)

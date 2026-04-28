@@ -368,3 +368,35 @@ class FundingPathRunnerTests(unittest.TestCase):
         self.assertEqual(summary.paths_built, 0)
         self.assertEqual(summary.paths_written, 0)
         self.assertEqual(count, 0)
+
+    def test_runner_replaces_stale_paths_for_same_miner_version(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            FundingPathRepository(paths).upsert(
+                FundingPath(
+                    path_id="path_stale",
+                    query_family="old",
+                    agency="NSF",
+                    institute_or_division="OLD",
+                    program="01002526DB NSF RESEARCH & RELATED ACTIVIT",
+                    mechanism="Standard Grant",
+                    opportunity_numbers_json=(),
+                    study_sections_json=(),
+                    program_officers_json=(),
+                    keywords_json=("old",),
+                    supporting_award_ids_json=("old-award",),
+                    precedent_strength_score=25.0,
+                    path_miner_version=PATH_MINER_VERSION,
+                    generated_at="2026-04-27T12:00:00Z",
+                )
+            )
+
+            summary = run_funding_path_mine(
+                paths,
+                generated_at="2026-04-27T12:00:00Z",
+            )
+            count = FundingPathRepository(paths).count_all()
+
+        self.assertEqual(summary.paths_built, 0)
+        self.assertEqual(summary.paths_written, 0)
+        self.assertEqual(count, 0)

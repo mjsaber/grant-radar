@@ -469,6 +469,25 @@ class FundingPathRepository:
             row = connection.execute("select count(*) from funding_paths").fetchone()
         return int(row[0])
 
+    def delete_by_version(self, path_miner_version: str) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select count(*)
+                from funding_paths
+                where path_miner_version = ?
+                """,
+                (path_miner_version,),
+            ).fetchone()
+            connection.execute(
+                """
+                delete from funding_paths
+                where path_miner_version = ?
+                """,
+                (path_miner_version,),
+            )
+        return int(row[0])
+
 
 def live_opportunity_from_row(row) -> LiveOpportunity:
     return LiveOpportunity(
