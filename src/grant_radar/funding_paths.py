@@ -6,8 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Iterable
 
+from grant_radar.config import AppPaths
 from grant_radar.models import FundingPath, HistoricalAward, RawRecord
 from grant_radar.profiles import stable_json
+from grant_radar.repositories import FundingPathRepository, HistoricalAwardRepository
 
 
 PATH_MINER_VERSION = "funding_paths:v1"
@@ -251,3 +253,27 @@ class FundingPathBuilder:
                 )
             )
         return sorted(paths, key=lambda path: path.path_id), skipped
+
+
+def run_funding_path_mine(
+    paths: AppPaths,
+    *,
+    min_awards: int = 1,
+    generated_at: str | None = None,
+) -> FundingPathBuildSummary:
+    if min_awards < 1:
+        raise ValueError("min_awards must be positive")
+    awards_with_raw = HistoricalAwardRepository(paths).list_current_with_raw_records()
+    builder = FundingPathBuilder(generated_at=generated_at)
+    funding_paths, skipped = builder.build(awards_with_raw, min_awards=min_awards)
+    repository = FundingPathRepository(paths)
+    written = 0
+    for path in funding_paths:
+        repository.upsert(path)
+        written += 1
+    return FundingPathBuildSummary(
+        awards_seen=len(awards_with_raw),
+        paths_built=len(funding_paths),
+        paths_written=written,
+        awards_skipped=skipped,
+    )

@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import tempfile
 import unittest
@@ -11,9 +12,14 @@ from grant_radar.funding_paths import (
     extract_keywords,
     path_id_for_key,
     query_family_from_retrieval_query,
+    run_funding_path_mine,
 )
 from grant_radar.models import FundingPath, HistoricalAward, RawRecord
-from grant_radar.repositories import FundingPathRepository
+from grant_radar.repositories import (
+    FundingPathRepository,
+    HistoricalAwardRepository,
+    RawRecordRepository,
+)
 
 
 class FundingPathRepositoryTests(unittest.TestCase):
@@ -289,3 +295,72 @@ class FundingPathBuilderTests(unittest.TestCase):
 
         self.assertEqual(paths, [])
         self.assertEqual(skipped, 1)
+
+
+def initialized_paths(tmpdir):
+    paths = AppPaths.from_repo_root(Path(tmpdir))
+    initialize_database(paths)
+    return paths
+
+
+def insert_award_with_raw(paths, award=None, raw=None):
+    raw = raw or raw_record("cns_delivery")
+    raw_id = RawRecordRepository(paths).upsert(raw)
+    award = award or historical_award(raw_record_id=raw_id)
+    award = dataclasses.replace(award, raw_record_id=raw_id)
+    HistoricalAwardRepository(paths).upsert(award)
+    return raw_id
+
+
+class FundingPathRunnerTests(unittest.TestCase):
+    def test_runner_returns_zero_when_no_awards_exist(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_funding_path_mine(
+                paths,
+                generated_at="2026-04-27T12:00:00Z",
+            )
+            count = FundingPathRepository(paths).count_all()
+
+        self.assertEqual(summary.awards_seen, 0)
+        self.assertEqual(summary.paths_built, 0)
+        self.assertEqual(summary.paths_written, 0)
+        self.assertEqual(count, 0)
+
+    def test_runner_reads_current_awards_and_writes_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_award_with_raw(paths)
+            insert_award_with_raw(
+                paths,
+                award=historical_award(source_record_id="67890"),
+                raw=raw_record("cns_delivery"),
+            )
+
+            summary = run_funding_path_mine(
+                paths,
+                generated_at="2026-04-27T12:00:00Z",
+            )
+            loaded = FundingPathRepository(paths).list_all()
+
+        self.assertEqual(summary.awards_seen, 2)
+        self.assertEqual(summary.paths_built, 1)
+        self.assertEqual(summary.paths_written, 1)
+        self.assertEqual(loaded[0].supporting_award_ids_json, ("12345", "67890"))
+
+    def test_runner_min_awards_skips_low_support_paths(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_award_with_raw(paths)
+
+            summary = run_funding_path_mine(
+                paths,
+                min_awards=2,
+                generated_at="2026-04-27T12:00:00Z",
+            )
+            count = FundingPathRepository(paths).count_all()
+
+        self.assertEqual(summary.awards_seen, 1)
+        self.assertEqual(summary.paths_built, 0)
+        self.assertEqual(summary.paths_written, 0)
+        self.assertEqual(count, 0)

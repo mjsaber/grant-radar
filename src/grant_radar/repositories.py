@@ -285,6 +285,55 @@ class HistoricalAwardRepository:
             ).fetchall()
         return [historical_award_from_row(row) for row in rows]
 
+    def list_current_with_raw_records(self) -> list[tuple[HistoricalAward, RawRecord]]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    ha.raw_record_id,
+                    ha.source_system,
+                    ha.source_record_id,
+                    ha.official_url,
+                    ha.title,
+                    ha.abstract,
+                    ha.agency,
+                    ha.institute_or_division,
+                    ha.program,
+                    ha.mechanism_or_award_type,
+                    ha.opportunity_number,
+                    ha.study_section,
+                    ha.program_officers_json,
+                    ha.pi_names_json,
+                    ha.awardee,
+                    ha.start_date,
+                    ha.end_date,
+                    ha.fiscal_year,
+                    ha.amount,
+                    ha.parsed_fields_hash,
+                    ha.parser_version,
+                    ha.parse_status,
+                    ha.parse_notes,
+                    rr.source_system,
+                    rr.source_record_id,
+                    rr.official_url,
+                    rr.fetched_at,
+                    rr.retrieval_query,
+                    rr.raw_payload_path,
+                    rr.parsed_fields_hash,
+                    rr.parser_version,
+                    rr.source_status,
+                    rr.content_sha256
+                from historical_awards ha
+                join raw_records rr on rr.id = ha.raw_record_id
+                where ha.is_current = 1
+                order by ha.source_system, ha.source_record_id
+                """
+            ).fetchall()
+        return [
+            (historical_award_from_row(row[:23]), RawRecord(*row[23:]))
+            for row in rows
+        ]
+
     def count_current(self, source_system: str, source_record_id: str) -> int:
         with connect(self.paths) as connection:
             row = connection.execute(
