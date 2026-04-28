@@ -1,13 +1,20 @@
 import dataclasses
 import hashlib
 import json
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
 
-from grant_radar.models import HistoricalAward
-from grant_radar.profiles import stable_json
+from grant_radar.config import AppPaths
+from grant_radar.models import HistoricalAward, RawRecord, ResearchProfile
+from grant_radar.profiles import require_research_profile, stable_json
+from grant_radar.raw_store import write_raw_payload
+from grant_radar.repositories import HistoricalAwardRepository, RawRecordRepository
 
 
 NSF_AWARDS_ENDPOINT = "https://api.nsf.gov/services/v1/awards.json"
@@ -42,6 +49,16 @@ DEFAULT_PRINT_FIELDS = (
 )
 
 
+class NsfAwardsError(RuntimeError):
+    pass
+
+
+class NsfAwardsInvalidJsonError(NsfAwardsError):
+    def __init__(self, message: str, response_bytes: bytes):
+        super().__init__(message)
+        self.response_bytes = response_bytes
+
+
 @dataclass(frozen=True)
 class NsfAwardsPlannedQuery:
     query_family_name: str
@@ -55,8 +72,34 @@ class ParsedNsfAward:
     award: HistoricalAward
 
 
+@dataclass(frozen=True)
+class NsfAwardsPage:
+    payload: dict[str, Any]
+    response_bytes: bytes
+
+
+@dataclass(frozen=True)
+class NsfAwardsFetchSummary:
+    profile_id: str
+    queries_planned: int
+    query_family_names: tuple[str, ...]
+    query_families_skipped: tuple[str, ...]
+    pages_fetched: int = 0
+    awards_seen: int = 0
+    awards_excluded: int = 0
+    raw_records_written: int = 0
+    awards_parsed: int = 0
+    awards_partial: int = 0
+    awards_parse_errors: int = 0
+    errors: tuple[str, ...] = ()
+
+
 def utc_now_timestamp() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def stable_json_bytes(value: Any) -> bytes:
+    return stable_json(value).encode("utf-8")
 
 
 def parse_iso_date(value: str) -> date:
@@ -78,6 +121,20 @@ def today_iso() -> str:
 def official_url_for_award_id(award_id: str) -> str:
     encoded = urllib.parse.quote(str(award_id).strip(), safe="")
     return f"https://www.nsf.gov/awardsearch/showAward?AWD_ID={encoded}"
+
+
+def official_url_for_award(award: dict[str, Any]) -> str:
+    source_id = source_record_id_for_award(award)
+    if source_id is None:
+        return NSF_AWARDS_ENDPOINT
+    return official_url_for_award_id(source_id)
+
+
+def relative_raw_path(paths: AppPaths, raw_path: Path) -> str:
+    try:
+        return raw_path.relative_to(paths.repo_root).as_posix()
+    except ValueError:
+        return raw_path.as_posix()
 
 
 def string_value(value: Any) -> str | None:
@@ -273,6 +330,13 @@ class NsfAwardsQueryBuilder:
             ]
         return []
 
+    def skipped_names(self, profile: ResearchProfile) -> tuple[str, ...]:
+        skipped = []
+        for index, query_family in enumerate(profile.query_families):
+            if not query_family_terms(query_family):
+                skipped.append(query_family_name(query_family, index))
+        return tuple(skipped)
+
     def _planned_query(
         self,
         name: str,
@@ -399,3 +463,256 @@ class NsfAwardsParser:
                 parse_notes=parse_notes,
             )
         )
+
+
+class NsfAwardsClient:
+    def __init__(
+        self,
+        endpoint: str = NSF_AWARDS_ENDPOINT,
+        user_agent: str = "grant-radar/0.1",
+        timeout_seconds: int = 30,
+        request_delay_seconds: float = 1.0,
+    ):
+        self.endpoint = endpoint
+        self.user_agent = user_agent
+        self.timeout_seconds = timeout_seconds
+        self.request_delay_seconds = request_delay_seconds
+        self._last_request_time: float | None = None
+
+    def search(self, params: dict[str, Any]) -> NsfAwardsPage:
+        self._sleep_if_needed()
+        query_string = urllib.parse.urlencode(params)
+        request = urllib.request.Request(
+            f"{self.endpoint}?{query_string}",
+            headers={"User-Agent": self.user_agent},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                response_bytes = response.read()
+        except (TimeoutError, OSError, urllib.error.URLError) as error:
+            raise NsfAwardsError(f"NSF Awards request failed: {error}") from error
+        finally:
+            self._last_request_time = time.monotonic()
+
+        try:
+            decoded = json.loads(response_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise NsfAwardsInvalidJsonError(
+                "NSF Awards returned invalid JSON", response_bytes
+            ) from error
+        if not isinstance(decoded, dict):
+            raise NsfAwardsError("NSF Awards response must be a JSON object")
+        return NsfAwardsPage(payload=decoded, response_bytes=response_bytes)
+
+    def _sleep_if_needed(self) -> None:
+        if self._last_request_time is None or self.request_delay_seconds <= 0:
+            return
+        elapsed = time.monotonic() - self._last_request_time
+        remaining = self.request_delay_seconds - elapsed
+        if remaining > 0:
+            time.sleep(remaining)
+
+
+def retrieval_query_json(
+    profile: ResearchProfile,
+    planned_query: NsfAwardsPlannedQuery,
+) -> str:
+    return stable_json(
+        {
+            "profile_id": profile.profile_id,
+            "wiki_commit": profile.wiki_commit,
+            "query_family_name": planned_query.query_family_name,
+            "query_family": planned_query.query_family,
+            "date_start": planned_query.params["dateStart"],
+            "date_end": planned_query.params["dateEnd"],
+            "offset": planned_query.params["offset"],
+            "nsf_request_params": planned_query.params,
+        }
+    )
+
+
+def extract_awards(page_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    response = page_payload.get("response", {})
+    if not isinstance(response, dict):
+        raise NsfAwardsError("NSF Awards response field must be a JSON object")
+    awards = response.get("award", [])
+    if not isinstance(awards, list):
+        raise NsfAwardsError("NSF Awards response award field must be a list")
+    return [award for award in awards if isinstance(award, dict)]
+
+
+def diagnostic_page_record_id(planned_query: NsfAwardsPlannedQuery) -> str:
+    query_hash = hashlib.sha256(stable_json_bytes(planned_query.params)).hexdigest()[:16]
+    return f"page:{query_hash}:{planned_query.params['offset']}"
+
+
+def raw_source_record_id(award: dict[str, Any]) -> str:
+    source_id = source_record_id_for_award(award)
+    if source_id is not None:
+        return source_id
+    return "unknown:" + hashlib.sha256(stable_json_bytes(award)).hexdigest()[:16]
+
+
+def run_nsf_awards_fetch(
+    paths: AppPaths,
+    *,
+    client: Any | None = None,
+    date_start: str = DEFAULT_DATE_START,
+    date_end: str | None = None,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    max_pages: int | None = None,
+    fetched_at: str | None = None,
+    dry_run: bool = False,
+    request_delay_seconds: float = 1.0,
+) -> NsfAwardsFetchSummary:
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be positive when provided")
+    profile = require_research_profile(paths)
+    fetched_at = fetched_at or utc_now_timestamp()
+    builder = NsfAwardsQueryBuilder(
+        date_start=date_start,
+        date_end=date_end,
+        page_size=page_size,
+    )
+    planned_queries = builder.build(profile)
+    skipped = builder.skipped_names(profile)
+    if dry_run:
+        return NsfAwardsFetchSummary(
+            profile_id=profile.profile_id,
+            queries_planned=len(planned_queries),
+            query_family_names=tuple(query.query_family_name for query in planned_queries),
+            query_families_skipped=skipped,
+        )
+
+    client = client or NsfAwardsClient(request_delay_seconds=request_delay_seconds)
+    parser = NsfAwardsParser()
+    raw_repository = RawRecordRepository(paths)
+    award_repository = HistoricalAwardRepository(paths)
+
+    pages_fetched = 0
+    awards_seen = 0
+    awards_excluded = 0
+    raw_records_written = 0
+    raw_record_ids_written: set[int] = set()
+    awards_parsed = 0
+    awards_partial = 0
+    awards_parse_errors = 0
+    errors: list[str] = []
+
+    for planned_query in planned_queries:
+        offset = 0
+        pages_for_query = 0
+        while max_pages is None or pages_for_query < max_pages:
+            paged_query = builder.page_for(planned_query, offset)
+            try:
+                page = client.search(paged_query.params)
+            except NsfAwardsInvalidJsonError as error:
+                raw_payload = write_raw_payload(
+                    paths,
+                    SOURCE_SYSTEM,
+                    fetched_at,
+                    error.response_bytes,
+                    "application/json",
+                )
+                raw_record_id = raw_repository.upsert(
+                    RawRecord(
+                        source_system=SOURCE_SYSTEM,
+                        source_record_id=diagnostic_page_record_id(paged_query),
+                        official_url=NSF_AWARDS_ENDPOINT,
+                        fetched_at=fetched_at,
+                        retrieval_query=retrieval_query_json(profile, paged_query),
+                        raw_payload_path=relative_raw_path(paths, raw_payload.path),
+                        parsed_fields_hash=None,
+                        parser_version=PARSER_VERSION,
+                        source_status="parse_error",
+                        content_sha256=raw_payload.content_sha256,
+                    )
+                )
+                raw_record_ids_written.add(raw_record_id)
+                raw_records_written = len(raw_record_ids_written)
+                errors.append(f"{planned_query.query_family_name}: {error}")
+                break
+            except NsfAwardsError as error:
+                errors.append(f"{planned_query.query_family_name}: {error}")
+                break
+
+            pages_fetched += 1
+            pages_for_query += 1
+            awards = extract_awards(page.payload)
+            awards_seen += len(awards)
+
+            for award in awards:
+                if should_exclude_award(award, paged_query.exclude_terms):
+                    awards_excluded += 1
+                    continue
+
+                award_bytes = stable_json_bytes(award)
+                raw_payload = write_raw_payload(
+                    paths,
+                    SOURCE_SYSTEM,
+                    fetched_at,
+                    award_bytes,
+                    "application/json",
+                )
+                try:
+                    parsed = parser.parse(award, raw_record_id=0)
+                    raw_record = RawRecord(
+                        source_system=SOURCE_SYSTEM,
+                        source_record_id=parsed.award.source_record_id,
+                        official_url=parsed.award.official_url,
+                        fetched_at=fetched_at,
+                        retrieval_query=retrieval_query_json(profile, paged_query),
+                        raw_payload_path=relative_raw_path(paths, raw_payload.path),
+                        parsed_fields_hash=parsed.award.parsed_fields_hash,
+                        parser_version=parsed.award.parser_version,
+                        source_status=parsed.award.parse_status,
+                        content_sha256=raw_payload.content_sha256,
+                    )
+                    raw_record_id = raw_repository.upsert(raw_record)
+                    raw_record_ids_written.add(raw_record_id)
+                    raw_records_written = len(raw_record_ids_written)
+                    stored_award = dataclasses.replace(
+                        parsed.award, raw_record_id=raw_record_id
+                    )
+                    award_repository.upsert(stored_award)
+                    if stored_award.parse_status == "partial":
+                        awards_partial += 1
+                    else:
+                        awards_parsed += 1
+                except ValueError:
+                    raw_record = RawRecord(
+                        source_system=SOURCE_SYSTEM,
+                        source_record_id=raw_source_record_id(award),
+                        official_url=official_url_for_award(award),
+                        fetched_at=fetched_at,
+                        retrieval_query=retrieval_query_json(profile, paged_query),
+                        raw_payload_path=relative_raw_path(paths, raw_payload.path),
+                        parsed_fields_hash=None,
+                        parser_version=PARSER_VERSION,
+                        source_status="parse_error",
+                        content_sha256=raw_payload.content_sha256,
+                    )
+                    raw_record_id = raw_repository.upsert(raw_record)
+                    raw_record_ids_written.add(raw_record_id)
+                    raw_records_written = len(raw_record_ids_written)
+                    awards_parse_errors += 1
+
+            offset += len(awards)
+            if not awards or len(awards) < DEFAULT_PAGE_SIZE:
+                break
+
+    return NsfAwardsFetchSummary(
+        profile_id=profile.profile_id,
+        queries_planned=len(planned_queries),
+        query_family_names=tuple(query.query_family_name for query in planned_queries),
+        query_families_skipped=skipped,
+        pages_fetched=pages_fetched,
+        awards_seen=awards_seen,
+        awards_excluded=awards_excluded,
+        raw_records_written=raw_records_written,
+        awards_parsed=awards_parsed,
+        awards_partial=awards_partial,
+        awards_parse_errors=awards_parse_errors,
+        errors=tuple(errors),
+    )

@@ -1,16 +1,24 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+from grant_radar.config import AppPaths
+from grant_radar.db import connect, initialize_database
 from grant_radar.nsf_awards import (
     DEFAULT_DATE_START,
     DEFAULT_PRINT_FIELDS,
+    NsfAwardsInvalidJsonError,
+    NsfAwardsPage,
     NsfAwardsParser,
     NsfAwardsQueryBuilder,
     date_to_nsf,
     official_url_for_award_id,
     parse_iso_date,
+    run_nsf_awards_fetch,
     should_exclude_award,
 )
 from grant_radar.profiles import profile_from_dict
+from grant_radar.repositories import HistoricalAwardRepository, ResearchProfileRepository
 
 
 VALID_PROFILE = {
@@ -206,3 +214,201 @@ class NsfAwardsParserTests(unittest.TestCase):
             )
         )
         self.assertFalse(should_exclude_award(sample_award(), ("quantum computing",)))
+
+
+class FakeNsfAwardsClient:
+    def __init__(self, pages=None, error=None):
+        self.pages = list(pages or [])
+        self.error = error
+        self.requests = []
+
+    def search(self, params):
+        self.requests.append(dict(params))
+        if self.error is not None:
+            raise self.error
+        return self.pages.pop(0)
+
+
+def initialized_paths(tmpdir):
+    paths = AppPaths.from_repo_root(Path(tmpdir), env="test")
+    initialize_database(paths)
+    ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+    return paths
+
+
+class NsfAwardsFetchRunnerTests(unittest.TestCase):
+    def test_fetch_dry_run_reports_queries_without_raw_writes(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=2,
+                max_pages=1,
+                dry_run=True,
+            )
+
+            with connect(paths) as connection:
+                raw_count = connection.execute(
+                    "select count(*) from raw_records"
+                ).fetchone()[0]
+
+        self.assertEqual(summary.profile_id, "deer-profile-test")
+        self.assertEqual(summary.queries_planned, 1)
+        self.assertEqual(summary.query_family_names, ("nanomedicine_translation",))
+        self.assertEqual(summary.pages_fetched, 0)
+        self.assertEqual(raw_count, 0)
+
+    def test_fetch_persists_raw_record_and_historical_award(self):
+        client = FakeNsfAwardsClient(
+            pages=[
+                NsfAwardsPage(
+                    payload={"response": {"award": [sample_award()]}},
+                    response_bytes=b'{"response":{"award":[]}}',
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                client=client,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=1,
+                max_pages=1,
+                fetched_at="2026-04-27T12:00:00Z",
+            )
+            awards = HistoricalAwardRepository(paths).list_current()
+            with connect(paths) as connection:
+                raw = connection.execute(
+                    """
+                    select source_system, source_record_id, source_status,
+                           retrieval_query, raw_payload_path
+                    from raw_records
+                    """
+                ).fetchone()
+
+        self.assertEqual(client.requests[0]["keyword"], "nanomedicine OR drug delivery")
+        self.assertEqual(client.requests[0]["dateStart"], "01/01/2021")
+        self.assertEqual(client.requests[0]["offset"], 0)
+        self.assertEqual(summary.pages_fetched, 1)
+        self.assertEqual(summary.awards_seen, 1)
+        self.assertEqual(summary.raw_records_written, 1)
+        self.assertEqual(summary.awards_parsed, 1)
+        self.assertEqual(len(awards), 1)
+        self.assertEqual(awards[0].source_record_id, "2544091")
+        self.assertEqual(raw[0], "nsf_awards")
+        self.assertEqual(raw[1], "2544091")
+        self.assertEqual(raw[2], "parsed")
+        self.assertIn("deer-profile-test", raw[3])
+        self.assertIn("nsf_request_params", raw[3])
+        self.assertTrue(raw[4].endswith(".json"))
+
+    def test_fetch_skips_awards_matching_query_family_exclude_terms(self):
+        client = FakeNsfAwardsClient(
+            pages=[
+                NsfAwardsPage(
+                    payload={
+                        "response": {
+                            "award": [
+                                sample_award(
+                                    id="999",
+                                    title="Quantum computing platform",
+                                )
+                            ]
+                        }
+                    },
+                    response_bytes=b"{}",
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                client=client,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=1,
+                max_pages=1,
+                fetched_at="2026-04-27T12:00:00Z",
+            )
+            awards = HistoricalAwardRepository(paths).list_current()
+            with connect(paths) as connection:
+                raw_count = connection.execute(
+                    "select count(*) from raw_records"
+                ).fetchone()[0]
+
+        self.assertEqual(summary.awards_seen, 1)
+        self.assertEqual(summary.awards_excluded, 1)
+        self.assertEqual(summary.raw_records_written, 0)
+        self.assertEqual(awards, [])
+        self.assertEqual(raw_count, 0)
+
+    def test_fetch_writes_diagnostic_raw_record_for_invalid_json(self):
+        client = FakeNsfAwardsClient(
+            error=NsfAwardsInvalidJsonError(
+                "NSF Awards returned invalid JSON", b"<html>bad</html>"
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                client=client,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=1,
+                max_pages=1,
+                fetched_at="2026-04-27T12:00:00Z",
+            )
+            with connect(paths) as connection:
+                raw = connection.execute(
+                    """
+                    select source_system, source_record_id, source_status,
+                           content_sha256
+                    from raw_records
+                    """
+                ).fetchone()
+
+        self.assertEqual(summary.pages_fetched, 0)
+        self.assertEqual(summary.raw_records_written, 1)
+        self.assertEqual(len(summary.errors), 1)
+        self.assertEqual(raw[0], "nsf_awards")
+        self.assertTrue(raw[1].startswith("page:"))
+        self.assertEqual(raw[2], "parse_error")
+        self.assertEqual(len(raw[3]), 64)
+
+    def test_fetch_writes_parse_error_raw_record_for_unparseable_award(self):
+        client = FakeNsfAwardsClient(
+            pages=[
+                NsfAwardsPage(
+                    payload={"response": {"award": [sample_award(id="", title="")]}},
+                    response_bytes=b"{}",
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                client=client,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=1,
+                max_pages=1,
+                fetched_at="2026-04-27T12:00:00Z",
+            )
+            awards = HistoricalAwardRepository(paths).list_current()
+            with connect(paths) as connection:
+                raw = connection.execute(
+                    "select source_record_id, source_status from raw_records"
+                ).fetchone()
+
+        self.assertEqual(summary.awards_seen, 1)
+        self.assertEqual(summary.awards_parse_errors, 1)
+        self.assertTrue(raw[0].startswith("unknown:"))
+        self.assertEqual(raw[1], "parse_error")
+        self.assertEqual(awards, [])
