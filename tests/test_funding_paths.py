@@ -296,6 +296,10 @@ class FundingPathBuilderTests(unittest.TestCase):
         self.assertEqual(paths, [])
         self.assertEqual(skipped, 1)
 
+    def test_builder_rejects_invalid_generated_at_even_without_awards(self):
+        with self.assertRaises(ValueError):
+            FundingPathBuilder(generated_at="2026-04-27")
+
 
 def initialized_paths(tmpdir):
     paths = AppPaths.from_repo_root(Path(tmpdir))

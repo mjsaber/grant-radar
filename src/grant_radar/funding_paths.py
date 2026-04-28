@@ -10,6 +10,7 @@ from grant_radar.config import AppPaths
 from grant_radar.models import FundingPath, HistoricalAward, RawRecord
 from grant_radar.profiles import stable_json
 from grant_radar.repositories import FundingPathRepository, HistoricalAwardRepository
+from grant_radar.time_utils import validate_utc_timestamp
 
 
 PATH_MINER_VERSION = "funding_paths:v1"
@@ -181,6 +182,7 @@ class FundingPathBuilder:
     ):
         self.generated_at = generated_at or utc_now_timestamp()
         self.path_miner_version = path_miner_version
+        validate_utc_timestamp(self.generated_at)
 
     def build(
         self,
