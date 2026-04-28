@@ -37,6 +37,7 @@ DEFAULT_PRINT_FIELDS = (
     "poEmail",
     "primaryProgram",
     "program",
+    "fundProgramName",
     "dirAbbr",
     "divAbbr",
     "orgLongName",
@@ -215,6 +216,19 @@ def program_value(value: Any) -> str | None:
                     values.append(item_value)
         return "; ".join(deduplicate(values)) or None
     return string_value(value)
+
+
+def looks_like_nsf_budget_line(value: str) -> bool:
+    text = value.strip().upper()
+    return text.startswith("0100") and "NSF RESEARCH" in text
+
+
+def nsf_program_value(award: dict[str, Any]) -> str | None:
+    for key in ("program", "fundProgramName", "primaryProgram"):
+        value = program_value(award.get(key))
+        if value and not looks_like_nsf_budget_line(value):
+            return value
+    return None
 
 
 def institute_or_division(award: dict[str, Any]) -> str | None:
@@ -413,9 +427,7 @@ class NsfAwardsParser:
             raise ValueError("title is required")
 
         abstract = string_value(award.get("abstractText"))
-        program = program_value(award.get("primaryProgram")) or program_value(
-            award.get("program")
-        )
+        program = nsf_program_value(award)
         mechanism = string_value(award.get("transType"))
         officers = program_officers(award)
         pis = pi_names(award)

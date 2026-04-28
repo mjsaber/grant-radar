@@ -188,7 +188,7 @@ class NsfAwardsParserTests(unittest.TestCase):
         self.assertEqual(award.title, "Nanomedicine Platform for Targeted Drug Delivery")
         self.assertEqual(award.agency, "NSF")
         self.assertEqual(award.institute_or_division, "CBET")
-        self.assertEqual(award.program, "Biomedical Engineering")
+        self.assertEqual(award.program, "Engineering Biology and Health")
         self.assertEqual(award.mechanism_or_award_type, "Standard Grant")
         self.assertEqual(award.program_officers_json, ("Program Officer <po@nsf.gov>",))
         self.assertEqual(award.pi_names_json, ("Jane Doe",))
@@ -220,6 +220,18 @@ class NsfAwardsParserTests(unittest.TestCase):
         self.assertIsNone(parsed.award.program)
         self.assertEqual(parsed.award.program_officers_json, ())
         self.assertIsNone(parsed.award.amount)
+
+    def test_parser_prefers_program_name_over_primary_program_budget_code(self):
+        parsed = NsfAwardsParser().parse(
+            sample_award(
+                primaryProgram=["01002526DB NSF RESEARCH & RELATED ACTIVIT"],
+                program="BIO-RELATED MATERIALS RESEARCH",
+                fundProgramName="CONDENSED MATTER PHYSICS",
+            ),
+            raw_record_id=1,
+        )
+
+        self.assertEqual(parsed.award.program, "BIO-RELATED MATERIALS RESEARCH")
 
     def test_parser_rejects_missing_id(self):
         with self.assertRaises(ValueError) as error:
