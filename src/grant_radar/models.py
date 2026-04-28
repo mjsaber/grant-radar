@@ -77,6 +77,37 @@ class HistoricalAward:
 
 
 @dataclass(frozen=True)
+class FundingPath:
+    path_id: str
+    query_family: str
+    agency: str | None
+    institute_or_division: str | None
+    program: str | None
+    mechanism: str | None
+    opportunity_numbers_json: tuple[str, ...]
+    study_sections_json: tuple[str, ...]
+    program_officers_json: tuple[str, ...]
+    keywords_json: tuple[str, ...]
+    supporting_award_ids_json: tuple[str, ...]
+    precedent_strength_score: float
+    path_miner_version: str
+    generated_at: str
+
+    def __post_init__(self) -> None:
+        validate_utc_timestamp(self.generated_at)
+        if not self.path_id:
+            raise ValueError("path_id is required")
+        if not self.query_family:
+            raise ValueError("query_family is required")
+        if not self.supporting_award_ids_json:
+            raise ValueError("supporting_award_ids_json is required")
+        if self.precedent_strength_score < 0 or self.precedent_strength_score > 100:
+            raise ValueError("precedent_strength_score must be between 0 and 100")
+        if not self.path_miner_version:
+            raise ValueError("path_miner_version is required")
+
+
+@dataclass(frozen=True)
 class LiveOpportunity:
     raw_record_id: int
     source_system: str

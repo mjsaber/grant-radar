@@ -5,6 +5,7 @@ from grant_radar.db import connect
 
 from grant_radar.models import (
     EligibilityRule,
+    FundingPath,
     HistoricalAward,
     LiveOpportunity,
     OpportunityAlias,
@@ -309,6 +310,114 @@ class HistoricalAwardRepository:
                 """,
                 (source_system, source_record_id),
             ).fetchone()
+        return int(row[0])
+
+
+def funding_path_from_row(row) -> FundingPath:
+    return FundingPath(
+        path_id=row[0],
+        query_family=row[1],
+        agency=row[2],
+        institute_or_division=row[3],
+        program=row[4],
+        mechanism=row[5],
+        opportunity_numbers_json=tuple(json.loads(row[6])),
+        study_sections_json=tuple(json.loads(row[7])),
+        program_officers_json=tuple(json.loads(row[8])),
+        keywords_json=tuple(json.loads(row[9])),
+        supporting_award_ids_json=tuple(json.loads(row[10])),
+        precedent_strength_score=row[11],
+        path_miner_version=row[12],
+        generated_at=row[13],
+    )
+
+
+class FundingPathRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert(self, path: FundingPath) -> str:
+        with connect(self.paths) as connection:
+            connection.execute(
+                """
+                insert into funding_paths (
+                    path_id,
+                    query_family,
+                    agency,
+                    institute_or_division,
+                    program,
+                    mechanism,
+                    opportunity_numbers_json,
+                    study_sections_json,
+                    program_officers_json,
+                    keywords_json,
+                    supporting_award_ids_json,
+                    precedent_strength_score,
+                    path_miner_version,
+                    generated_at
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(path_id) do update set
+                    query_family = excluded.query_family,
+                    agency = excluded.agency,
+                    institute_or_division = excluded.institute_or_division,
+                    program = excluded.program,
+                    mechanism = excluded.mechanism,
+                    opportunity_numbers_json = excluded.opportunity_numbers_json,
+                    study_sections_json = excluded.study_sections_json,
+                    program_officers_json = excluded.program_officers_json,
+                    keywords_json = excluded.keywords_json,
+                    supporting_award_ids_json = excluded.supporting_award_ids_json,
+                    precedent_strength_score = excluded.precedent_strength_score,
+                    path_miner_version = excluded.path_miner_version,
+                    generated_at = excluded.generated_at
+                """,
+                (
+                    path.path_id,
+                    path.query_family,
+                    path.agency,
+                    path.institute_or_division,
+                    path.program,
+                    path.mechanism,
+                    json.dumps(list(path.opportunity_numbers_json), sort_keys=True),
+                    json.dumps(list(path.study_sections_json), sort_keys=True),
+                    json.dumps(list(path.program_officers_json), sort_keys=True),
+                    json.dumps(list(path.keywords_json), sort_keys=True),
+                    json.dumps(list(path.supporting_award_ids_json), sort_keys=True),
+                    path.precedent_strength_score,
+                    path.path_miner_version,
+                    path.generated_at,
+                ),
+            )
+        return path.path_id
+
+    def list_all(self) -> list[FundingPath]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    path_id,
+                    query_family,
+                    agency,
+                    institute_or_division,
+                    program,
+                    mechanism,
+                    opportunity_numbers_json,
+                    study_sections_json,
+                    program_officers_json,
+                    keywords_json,
+                    supporting_award_ids_json,
+                    precedent_strength_score,
+                    path_miner_version,
+                    generated_at
+                from funding_paths
+                order by path_id
+                """
+            ).fetchall()
+        return [funding_path_from_row(row) for row in rows]
+
+    def count_all(self) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute("select count(*) from funding_paths").fetchone()
         return int(row[0])
 
 
