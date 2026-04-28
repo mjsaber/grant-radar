@@ -22,6 +22,7 @@ SOURCE_SYSTEM = "nsf_awards"
 PARSER_VERSION = "nsf_awards:v1"
 DEFAULT_DATE_START = "2021-01-01"
 DEFAULT_PAGE_SIZE = 25
+MAX_KEYWORD_LENGTH = 253
 DEFAULT_PRINT_FIELDS = (
     "id",
     "title",
@@ -287,6 +288,38 @@ def query_family_exclude_terms(query_family: dict[str, Any]) -> tuple[str, ...]:
     return tuple(deduplicate(list_of_strings(query_family.get("exclude_terms"))))
 
 
+def keyword_from_terms(terms: list[str]) -> str:
+    return " OR ".join(terms)
+
+
+def term_for_keyword(term: str) -> str:
+    if len(term) <= MAX_KEYWORD_LENGTH:
+        return term
+    return term[:MAX_KEYWORD_LENGTH].rstrip()
+
+
+def keyword_term_chunks(terms: list[str]) -> list[list[str]]:
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    for term in terms:
+        normalized_term = term_for_keyword(term)
+        candidate = [*current, normalized_term]
+        if current and len(keyword_from_terms(candidate)) > MAX_KEYWORD_LENGTH:
+            chunks.append(current)
+            current = [normalized_term]
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def chunked_query_name(name: str, chunk_count: int, chunk_index: int) -> str:
+    if chunk_count == 1:
+        return name
+    return f"{name}#{chunk_index + 1}"
+
+
 class NsfAwardsQueryBuilder:
     def __init__(
         self,
@@ -308,25 +341,30 @@ class NsfAwardsQueryBuilder:
             terms = query_family_terms(query_family)
             if not terms:
                 continue
-            planned.append(
-                self._planned_query(
-                    query_family_name(query_family, index),
-                    query_family,
-                    terms,
-                    offset,
+            name = query_family_name(query_family, index)
+            chunks = keyword_term_chunks(terms)
+            for chunk_index, chunk in enumerate(chunks):
+                planned.append(
+                    self._planned_query(
+                        chunked_query_name(name, len(chunks), chunk_index),
+                        query_family,
+                        chunk,
+                        offset,
+                    )
                 )
-            )
         if planned:
             return planned
         topic_terms = list(profile.topic_terms)
         if topic_terms:
+            chunks = keyword_term_chunks(topic_terms)
             return [
                 self._planned_query(
-                    "topic_terms",
+                    chunked_query_name("topic_terms", len(chunks), chunk_index),
                     {"name": "topic_terms"},
-                    topic_terms,
+                    chunk,
                     offset,
                 )
+                for chunk_index, chunk in enumerate(chunks)
             ]
         return []
 
@@ -349,7 +387,7 @@ class NsfAwardsQueryBuilder:
             query_family=query_family,
             exclude_terms=query_family_exclude_terms(query_family),
             params={
-                "keyword": " OR ".join(terms),
+                "keyword": keyword_from_terms(terms),
                 "dateStart": date_to_nsf(self.date_start),
                 "dateEnd": date_to_nsf(self.date_end),
                 "offset": offset,

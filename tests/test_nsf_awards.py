@@ -7,6 +7,7 @@ from grant_radar.db import connect, initialize_database
 from grant_radar.nsf_awards import (
     DEFAULT_DATE_START,
     DEFAULT_PRINT_FIELDS,
+    MAX_KEYWORD_LENGTH,
     NsfAwardsInvalidJsonError,
     NsfAwardsPage,
     NsfAwardsParser,
@@ -113,6 +114,38 @@ class NsfAwardsQueryBuilderTests(unittest.TestCase):
 
         self.assertEqual(page.params["offset"], 50)
         self.assertEqual(planned.params["offset"], 0)
+
+    def test_query_builder_splits_long_keyword_queries_below_nsf_limit(self):
+        payload = dict(VALID_PROFILE)
+        payload["query_families"] = [
+            {
+                "name": "long_family",
+                "terms": [
+                    "blood brain barrier protein delivery",
+                    "CNS protein therapeutic delivery",
+                    "choline transporter nanocapsule",
+                    "acetylcholine receptor nanocapsule",
+                    "systemic CNS antibody delivery",
+                    "large molecule CNS delivery",
+                    "rituximab CNS lymphoma nanocapsule",
+                    "broadly neutralizing antibody CNS delivery",
+                ],
+            }
+        ]
+        profile = profile_from_dict(payload)
+        builder = NsfAwardsQueryBuilder(
+            date_start="2021-01-01",
+            date_end="2026-04-27",
+        )
+
+        planned = builder.build(profile)
+
+        self.assertGreater(len(planned), 1)
+        self.assertEqual(planned[0].query_family_name, "long_family#1")
+        self.assertEqual(planned[1].query_family_name, "long_family#2")
+        self.assertTrue(
+            all(len(query.params["keyword"]) <= MAX_KEYWORD_LENGTH for query in planned)
+        )
 
 
 def sample_award(**overrides):
