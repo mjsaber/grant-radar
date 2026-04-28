@@ -7,6 +7,11 @@ from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
 from grant_radar.live_opportunities import DEFAULT_LIVE_SOURCES, run_live_opportunity_fetch
 from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
+from grant_radar.nsf_awards import (
+    DEFAULT_DATE_START as DEFAULT_NSF_DATE_START,
+    DEFAULT_PAGE_SIZE as DEFAULT_NSF_PAGE_SIZE,
+    run_nsf_awards_fetch,
+)
 from grant_radar.profiles import ProfileNotFoundError, load_research_profile_json
 from grant_radar.repositories import ResearchProfileRepository
 from grant_radar.runtime_migration import migrate_legacy_runtime_to_test
@@ -57,6 +62,15 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_nih.add_argument("--max-pages", type=int, default=None)
     fetch_nih.add_argument("--page-size", type=int, default=500)
     fetch_nih.add_argument("--dry-run", action="store_true")
+
+    fetch_nsf = historical_subparsers.add_parser("fetch-nsf")
+    fetch_nsf.add_argument("--repo-root", required=True)
+    fetch_nsf.add_argument("--env", choices=("test", "prod"), default="test")
+    fetch_nsf.add_argument("--date-start", default=DEFAULT_NSF_DATE_START)
+    fetch_nsf.add_argument("--date-end", default=None)
+    fetch_nsf.add_argument("--max-pages", type=int, default=None)
+    fetch_nsf.add_argument("--page-size", type=int, default=DEFAULT_NSF_PAGE_SIZE)
+    fetch_nsf.add_argument("--dry-run", action="store_true")
 
     live_opportunities = subparsers.add_parser("live-opportunities")
     live_subparsers = live_opportunities.add_subparsers(
@@ -171,6 +185,49 @@ def main(argv: list[str] | None = None) -> int:
                 f"skipped={len(summary.query_families_skipped)} "
                 f"pages={summary.pages_fetched} "
                 f"projects={summary.projects_seen} "
+                f"raw_records={summary.raw_records_written} "
+                f"awards_parsed={summary.awards_parsed} "
+                f"awards_partial={summary.awards_partial} "
+                f"parse_errors={summary.awards_parse_errors}"
+            )
+            if summary.query_family_names:
+                print("planned query families: " + ", ".join(summary.query_family_names))
+            if summary.query_families_skipped:
+                print("skipped query families: " + ", ".join(summary.query_families_skipped))
+            if summary.errors:
+                for error in summary.errors:
+                    print(error, file=sys.stderr)
+                return 1
+            return 0
+
+        if args.historical_awards_command == "fetch-nsf":
+            if args.env == "prod":
+                print(
+                    "production NSF Awards fetches are disabled during test phase",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                summary = run_nsf_awards_fetch(
+                    paths,
+                    date_start=args.date_start,
+                    date_end=args.date_end,
+                    max_pages=args.max_pages,
+                    page_size=args.page_size,
+                    dry_run=args.dry_run,
+                )
+            except (ValueError, ProfileNotFoundError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+
+            mode = "dry run" if args.dry_run else "fetch"
+            print(
+                f"NSF Awards {mode}: profile={summary.profile_id} "
+                f"queries={summary.queries_planned} "
+                f"skipped={len(summary.query_families_skipped)} "
+                f"pages={summary.pages_fetched} "
+                f"awards={summary.awards_seen} "
+                f"excluded={summary.awards_excluded} "
                 f"raw_records={summary.raw_records_written} "
                 f"awards_parsed={summary.awards_parsed} "
                 f"awards_partial={summary.awards_partial} "

@@ -422,3 +422,195 @@ class CliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("production live opportunity fetches are disabled", result.stderr)
         self.assertNotIn("Run profile import", result.stderr)
+
+    def test_fetch_nsf_requires_profile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nsf",
+                    "--repo-root",
+                    tmpdir,
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Run profile import", result.stderr)
+
+    def test_fetch_nsf_rejects_prod_environment_before_profile_or_network(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nsf",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production NSF Awards fetches are disabled", result.stderr)
+        self.assertNotIn("Run profile import", result.stderr)
+
+    def test_fetch_nsf_dry_run_reports_planned_queries_without_raw_writes(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-27",
+            "generated_at": "2026-04-27T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanomedicine"],
+            "query_families": [
+                {
+                    "name": "nanomedicine_translation",
+                    "terms": ["nanomedicine", "drug delivery"],
+                    "source_refs": ["deer-wiki/topics/nanocapsule-platform.md"],
+                }
+            ],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {},
+            "startup_track": {},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            import_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nsf",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--date-start",
+                    "2021-01-01",
+                    "--date-end",
+                    "2026-04-27",
+                    "--max-pages",
+                    "1",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            database_path = (
+                Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3"
+            )
+            with sqlite3.connect(database_path) as connection:
+                raw_count = connection.execute(
+                    "select count(*) from raw_records"
+                ).fetchone()[0]
+
+        self.assertEqual(import_result.returncode, 0, import_result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NSF Awards dry run", result.stdout)
+        self.assertIn("nanomedicine_translation", result.stdout)
+        self.assertEqual(raw_count, 0)
+
+    def test_fetch_nsf_rejects_invalid_date(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-27",
+            "generated_at": "2026-04-27T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanomedicine"],
+            "query_families": [],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {},
+            "startup_track": {},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "historical-awards",
+                    "fetch-nsf",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--date-start",
+                    "04/27/2026",
+                    "--dry-run",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("date must use YYYY-MM-DD", result.stderr)
