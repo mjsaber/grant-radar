@@ -1,10 +1,18 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
-from grant_radar.models import FundingPath
+from grant_radar.funding_paths import (
+    PATH_MINER_VERSION,
+    FundingPathBuilder,
+    extract_keywords,
+    path_id_for_key,
+    query_family_from_retrieval_query,
+)
+from grant_radar.models import FundingPath, HistoricalAward, RawRecord
 from grant_radar.repositories import FundingPathRepository
 
 
@@ -120,3 +128,164 @@ class FundingPathRepositoryTests(unittest.TestCase):
                 path_miner_version="funding_paths:v1",
                 generated_at="2026-04-27T12:00:00Z",
             )
+
+
+def raw_record(query_family="cns_delivery"):
+    return RawRecord(
+        source_system="nih_reporter",
+        source_record_id="12345",
+        official_url="https://reporter.nih.gov/project-details/12345",
+        fetched_at="2026-04-27T12:00:00Z",
+        retrieval_query=json.dumps(
+            {
+                "profile_id": "deer-profile-test",
+                "query_family_name": query_family,
+                "query_family": {"name": query_family},
+            },
+            sort_keys=True,
+        ),
+        raw_payload_path=".grant-radar/test/raw/nih_reporter/aa/file.json",
+        parsed_fields_hash="a" * 64,
+        parser_version="nih_reporter:v1",
+        source_status="parsed",
+        content_sha256="b" * 64,
+    )
+
+
+def historical_award(**overrides):
+    payload = {
+        "raw_record_id": 1,
+        "source_system": "nih_reporter",
+        "source_record_id": "12345",
+        "official_url": "https://reporter.nih.gov/project-details/12345",
+        "title": "Nanocapsules for CNS Protein Delivery",
+        "abstract": (
+            "This project studies blood brain barrier protein delivery using "
+            "nanocapsules."
+        ),
+        "agency": "NIH",
+        "institute_or_division": "NINDS",
+        "program": None,
+        "mechanism_or_award_type": "R01",
+        "opportunity_number": "PA-24-001",
+        "study_section": "BTSS",
+        "program_officers_json": ("Program Officer <po@nih.gov>",),
+        "pi_names_json": ("Ada Lovelace",),
+        "awardee": "UCLA",
+        "start_date": "2024-09-01",
+        "end_date": "2029-08-31",
+        "fiscal_year": 2024,
+        "amount": None,
+        "parsed_fields_hash": "c" * 64,
+        "parser_version": "nih_reporter:v1",
+        "parse_status": "parsed",
+        "parse_notes": None,
+    }
+    payload.update(overrides)
+    return HistoricalAward(**payload)
+
+
+class FundingPathBuilderTests(unittest.TestCase):
+    def test_query_family_from_retrieval_query(self):
+        self.assertEqual(
+            query_family_from_retrieval_query(raw_record("cns_delivery")),
+            "cns_delivery",
+        )
+        malformed = RawRecord(
+            source_system="nih_reporter",
+            source_record_id="bad",
+            official_url="https://reporter.nih.gov/project-details/bad",
+            fetched_at="2026-04-27T12:00:00Z",
+            retrieval_query="not json",
+            raw_payload_path=".grant-radar/test/raw/bad.json",
+            parsed_fields_hash=None,
+            parser_version=None,
+            source_status="parse_error",
+            content_sha256="d" * 64,
+        )
+        self.assertIsNone(query_family_from_retrieval_query(malformed))
+
+    def test_path_id_for_key_is_deterministic(self):
+        first = path_id_for_key(
+            "cns_delivery", "NIH", "NINDS", None, "R01", PATH_MINER_VERSION
+        )
+        second = path_id_for_key(
+            "cns_delivery", "nih", " ninds ", None, "r01", PATH_MINER_VERSION
+        )
+        self.assertEqual(first, second)
+        self.assertTrue(first.startswith("fp_"))
+
+    def test_extract_keywords_is_stable_and_removes_stopwords(self):
+        keywords = extract_keywords(
+            [
+                historical_award(),
+                historical_award(
+                    source_record_id="67890",
+                    title="Protein Delivery Across the Blood Brain Barrier",
+                ),
+            ]
+        )
+
+        self.assertIn("delivery", keywords)
+        self.assertIn("protein", keywords)
+        self.assertIn("nanocapsules", keywords)
+        self.assertNotIn("this", keywords)
+        self.assertEqual(tuple(sorted(keywords)), keywords)
+
+    def test_builder_groups_awards_and_computes_path_evidence(self):
+        awards = [
+            (historical_award(), raw_record("cns_delivery")),
+            (
+                historical_award(
+                    source_record_id="67890",
+                    opportunity_number="RFA-NS-25-001",
+                    title="Nanocapsule CNS Protein Delivery",
+                    fiscal_year=2025,
+                ),
+                raw_record("cns_delivery"),
+            ),
+            (
+                historical_award(
+                    source_record_id="99999",
+                    mechanism_or_award_type="R21",
+                    opportunity_number="PA-24-002",
+                ),
+                raw_record("cns_delivery"),
+            ),
+        ]
+        builder = FundingPathBuilder(generated_at="2026-04-27T12:00:00Z")
+
+        paths, skipped = builder.build(awards)
+
+        self.assertEqual(skipped, 0)
+        self.assertEqual(len(paths), 2)
+        r01_path = next(path for path in paths if path.mechanism == "R01")
+        self.assertEqual(r01_path.query_family, "cns_delivery")
+        self.assertEqual(r01_path.agency, "NIH")
+        self.assertEqual(r01_path.institute_or_division, "NINDS")
+        self.assertEqual(
+            r01_path.opportunity_numbers_json, ("PA-24-001", "RFA-NS-25-001")
+        )
+        self.assertEqual(r01_path.study_sections_json, ("BTSS",))
+        self.assertEqual(r01_path.supporting_award_ids_json, ("12345", "67890"))
+        self.assertGreater(r01_path.precedent_strength_score, 70.0)
+
+    def test_builder_skips_awards_without_query_family(self):
+        bad_raw = RawRecord(
+            source_system="nih_reporter",
+            source_record_id="bad",
+            official_url="https://reporter.nih.gov/project-details/bad",
+            fetched_at="2026-04-27T12:00:00Z",
+            retrieval_query="not json",
+            raw_payload_path=".grant-radar/test/raw/bad.json",
+            parsed_fields_hash=None,
+            parser_version=None,
+            source_status="parse_error",
+            content_sha256="d" * 64,
+        )
+        builder = FundingPathBuilder(generated_at="2026-04-27T12:00:00Z")
+
+        paths, skipped = builder.build([(historical_award(), bad_raw)])
+
+        self.assertEqual(paths, [])
+        self.assertEqual(skipped, 1)
