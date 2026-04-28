@@ -614,3 +614,53 @@ class CliTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("date must use YYYY-MM-DD", result.stderr)
+
+    def test_funding_paths_mine_rejects_prod_environment_before_data_access(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "funding-paths",
+                    "mine",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production funding path mining is disabled", result.stderr)
+
+    def test_funding_paths_mine_empty_database_reports_zero(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "funding-paths",
+                    "mine",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--generated-at",
+                    "2026-04-27T12:00:00Z",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Funding paths mine", result.stdout)
+        self.assertIn("awards=0", result.stdout)
+        self.assertIn("paths=0", result.stdout)

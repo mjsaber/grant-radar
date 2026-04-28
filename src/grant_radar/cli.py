@@ -5,6 +5,7 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
+from grant_radar.funding_paths import run_funding_path_mine
 from grant_radar.live_opportunities import DEFAULT_LIVE_SOURCES, run_live_opportunity_fetch
 from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
 from grant_radar.nsf_awards import (
@@ -71,6 +72,17 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_nsf.add_argument("--max-pages", type=int, default=None)
     fetch_nsf.add_argument("--page-size", type=int, default=DEFAULT_NSF_PAGE_SIZE)
     fetch_nsf.add_argument("--dry-run", action="store_true")
+
+    funding_paths = subparsers.add_parser("funding-paths")
+    funding_subparsers = funding_paths.add_subparsers(
+        dest="funding_paths_command", required=True
+    )
+
+    funding_mine = funding_subparsers.add_parser("mine")
+    funding_mine.add_argument("--repo-root", required=True)
+    funding_mine.add_argument("--env", choices=("test", "prod"), default="test")
+    funding_mine.add_argument("--min-awards", type=int, default=1)
+    funding_mine.add_argument("--generated-at", default=None)
 
     live_opportunities = subparsers.add_parser("live-opportunities")
     live_subparsers = live_opportunities.add_subparsers(
@@ -241,6 +253,34 @@ def main(argv: list[str] | None = None) -> int:
                 for error in summary.errors:
                     print(error, file=sys.stderr)
                 return 1
+            return 0
+
+    if args.command == "funding-paths":
+        if args.env == "prod":
+            print(
+                "production funding path mining is disabled during test phase",
+                file=sys.stderr,
+            )
+            return 1
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
+        initialize_storage(paths)
+
+        if args.funding_paths_command == "mine":
+            try:
+                summary = run_funding_path_mine(
+                    paths,
+                    min_awards=args.min_awards,
+                    generated_at=args.generated_at,
+                )
+            except ValueError as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            print(
+                f"Funding paths mine: awards={summary.awards_seen} "
+                f"paths={summary.paths_built} "
+                f"written={summary.paths_written} "
+                f"skipped={summary.awards_skipped}"
+            )
             return 0
 
     if args.command == "live-opportunities":
