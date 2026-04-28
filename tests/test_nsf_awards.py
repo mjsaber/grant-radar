@@ -412,3 +412,38 @@ class NsfAwardsFetchRunnerTests(unittest.TestCase):
         self.assertTrue(raw[0].startswith("unknown:"))
         self.assertEqual(raw[1], "parse_error")
         self.assertEqual(awards, [])
+
+    def test_fetch_reports_nsf_service_notification_errors(self):
+        client = FakeNsfAwardsClient(
+            pages=[
+                NsfAwardsPage(
+                    payload={
+                        "response": {
+                            "serviceNotification": [
+                                {
+                                    "notificationType": "ERROR",
+                                    "notificationMessage": "Invalid parameter(s)",
+                                }
+                            ]
+                        }
+                    },
+                    response_bytes=b"{}",
+                )
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_nsf_awards_fetch(
+                paths,
+                client=client,
+                date_start="2021-01-01",
+                date_end="2026-04-27",
+                page_size=1,
+                max_pages=1,
+                fetched_at="2026-04-27T12:00:00Z",
+            )
+
+        self.assertEqual(summary.pages_fetched, 1)
+        self.assertEqual(summary.awards_seen, 0)
+        self.assertEqual(len(summary.errors), 1)
+        self.assertIn("Invalid parameter(s)", summary.errors[0])

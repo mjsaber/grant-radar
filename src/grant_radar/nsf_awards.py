@@ -536,6 +536,19 @@ def extract_awards(page_payload: dict[str, Any]) -> list[dict[str, Any]]:
     response = page_payload.get("response", {})
     if not isinstance(response, dict):
         raise NsfAwardsError("NSF Awards response field must be a JSON object")
+    notifications = response.get("serviceNotification", [])
+    if isinstance(notifications, list):
+        error_messages = [
+            string_value(notification.get("notificationMessage"))
+            for notification in notifications
+            if isinstance(notification, dict)
+            and string_value(notification.get("notificationType")) == "ERROR"
+        ]
+        error_messages = [message for message in error_messages if message]
+        if error_messages:
+            raise NsfAwardsError(
+                "NSF Awards service error: " + "; ".join(error_messages)
+            )
     awards = response.get("award", [])
     if not isinstance(awards, list):
         raise NsfAwardsError("NSF Awards response award field must be a list")
@@ -639,7 +652,11 @@ def run_nsf_awards_fetch(
 
             pages_fetched += 1
             pages_for_query += 1
-            awards = extract_awards(page.payload)
+            try:
+                awards = extract_awards(page.payload)
+            except NsfAwardsError as error:
+                errors.append(f"{planned_query.query_family_name}: {error}")
+                break
             awards_seen += len(awards)
 
             for award in awards:
