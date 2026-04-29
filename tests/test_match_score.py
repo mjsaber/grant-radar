@@ -505,6 +505,13 @@ class MatchScoreRunnerTests(unittest.TestCase):
         self.assertEqual(summary.opportunities_seen, 0)
         self.assertEqual(summary.dossiers_written, 0)
 
+    def test_runner_rejects_invalid_generated_at_even_without_opportunities(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+
+            with self.assertRaisesRegex(ValueError, "timestamp must"):
+                run_match_dossier_scoring(paths, generated_at="2026-04-28")
+
     def test_runner_scores_live_opportunity_for_both_tracks(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = initialized_paths(tmpdir)

@@ -21,6 +21,7 @@ from grant_radar.repositories import (
     MatchDossierRepository,
     ScoreWeightRepository,
 )
+from grant_radar.time_utils import validate_utc_timestamp
 
 
 SCORING_ENGINE_VERSION = "match_score:v1"
@@ -604,6 +605,7 @@ def run_match_dossier_scoring(
         raise ValueError("limit must be a positive integer")
 
     run_generated_at = generated_at or generated_at_now()
+    validate_utc_timestamp(run_generated_at)
     tracks = selected_tracks(track)
     profile = require_research_profile(paths)
     weights = ScoreWeightRepository(paths).get_active()
