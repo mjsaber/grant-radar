@@ -7,7 +7,26 @@ from pathlib import Path
 from grant_radar.config import AppPaths
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
-from grant_radar.models import LiveOpportunity, MatchDossier, RawRecord
+from grant_radar.funding_paths import PATH_MINER_VERSION
+from grant_radar.match_score import (
+    EligibilityEvaluation,
+    assign_bucket,
+    deadline_effort_score,
+    evaluate_eligibility,
+    funding_path_matches_opportunity,
+    historical_precedent_score,
+    normalize_tokens,
+    scientific_fit_score,
+    strategic_value_score,
+)
+from grant_radar.models import (
+    EligibilityRule,
+    FundingPath,
+    LiveOpportunity,
+    MatchDossier,
+    RawRecord,
+    ScoreBreakdown,
+)
 from grant_radar.profiles import profile_from_dict
 from grant_radar.repositories import (
     LiveOpportunityRepository,
@@ -216,3 +235,136 @@ class MatchDossierRepositoryTests(unittest.TestCase):
             match_dossier(official_opportunity_link="not-a-url")
         with self.assertRaises(ValueError):
             match_dossier(generated_at="2026-04-28")
+
+
+def funding_path(**overrides):
+    payload = {
+        "path_id": "fp_cns",
+        "query_family": "cns_delivery",
+        "agency": "NIH",
+        "institute_or_division": "NINDS",
+        "program": None,
+        "mechanism": "R01",
+        "opportunity_numbers_json": ("PA-24-001",),
+        "study_sections_json": ("BTSS",),
+        "program_officers_json": ("Program Officer <po@nih.gov>",),
+        "keywords_json": ("nanocapsule", "protein", "delivery", "barrier"),
+        "supporting_award_ids_json": ("12345", "67890"),
+        "precedent_strength_score": 78.0,
+        "path_miner_version": PATH_MINER_VERSION,
+        "generated_at": "2026-04-28T12:00:00Z",
+    }
+    payload.update(overrides)
+    return FundingPath(**payload)
+
+
+class MatchScorePrimitiveTests(unittest.TestCase):
+    def test_normalize_tokens_preserves_acronyms_and_removes_stopwords(self):
+        tokens = normalize_tokens("NIH R01 protein delivery and the nanocapsule platform")
+
+        self.assertIn("nih", tokens)
+        self.assertIn("r01", tokens)
+        self.assertIn("protein", tokens)
+        self.assertNotIn("the", tokens)
+
+    def test_scientific_fit_scores_profile_overlap(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity(
+            title="Protein delivery nanocapsule opportunity",
+            synopsis="Blood brain barrier drug delivery for nanomedicine.",
+        )
+
+        score, matched_sources, matched_families, negative_matches = scientific_fit_score(
+            opportunity, profile
+        )
+
+        self.assertGreaterEqual(score, 70.0)
+        self.assertIn("deer-wiki/topics/cns-delivery.md", matched_sources)
+        self.assertIn("cns_delivery", matched_families)
+        self.assertEqual(negative_matches, ())
+
+    def test_funding_path_matching_and_historical_precedent_score(self):
+        opportunity = live_opportunity(mechanism="R01")
+        paths = [
+            funding_path(),
+            funding_path(path_id="fp_other", agency="NSF", mechanism="Standard Grant"),
+        ]
+
+        self.assertTrue(funding_path_matches_opportunity(paths[0], opportunity))
+        self.assertFalse(funding_path_matches_opportunity(paths[1], opportunity))
+        score, matched = historical_precedent_score(opportunity, paths)
+
+        self.assertGreaterEqual(score, 70.0)
+        self.assertEqual(tuple(path.path_id for path in matched), ("fp_cns",))
+
+    def test_eligibility_evaluation_blocks_apply_now_for_nsf_career(self):
+        opportunity = live_opportunity(
+            agency="NSF",
+            mechanism="CAREER",
+            title="NSF CAREER nanomedicine opportunity",
+        )
+        rule = EligibilityRule(
+            rule_id="nsf_career_adjunct_caveat",
+            rule_version="2026-04-26",
+            track="academic",
+            agencies=("NSF",),
+            mechanisms=("CAREER",),
+            condition="Adjunct appointment.",
+            outcome="Block Apply now.",
+            severity="block_apply_now",
+            official_policy_url="https://www.nsf.gov/funding/early-career-researchers",
+            manual_confirmation_required=True,
+        )
+
+        evaluation = evaluate_eligibility(opportunity, "academic", [rule])
+
+        self.assertIsInstance(evaluation, EligibilityEvaluation)
+        self.assertFalse(evaluation.apply_now_allowed)
+        self.assertFalse(evaluation.hard_block)
+        self.assertIn(
+            "nsf_career_adjunct_caveat@2026-04-26",
+            evaluation.applied_rule_versions,
+        )
+        self.assertGreater(len(evaluation.caveats), 0)
+
+    def test_deadline_effort_scores_closed_and_actionable_windows(self):
+        self.assertEqual(deadline_effort_score("2026-04-01", "posted", "2026-04-28"), 0.0)
+        self.assertEqual(deadline_effort_score("2026-06-30", "posted", "2026-04-28"), 85.0)
+        self.assertEqual(deadline_effort_score(None, "forecasted", "2026-04-28"), 70.0)
+
+    def test_bucket_assignment_respects_blocks_and_thresholds(self):
+        weights = DEFAULT_SCORE_WEIGHTS
+        strong = ScoreBreakdown(
+            scientific_fit_score=90.0,
+            historical_precedent_score=80.0,
+            eligibility_mechanism_score=85.0,
+            strategic_value_score=75.0,
+            deadline_effort_score=85.0,
+            risk_penalty=0.0,
+            confidence_score=85.0,
+        )
+        blocked = EligibilityEvaluation(
+            score=0.0,
+            apply_now_allowed=False,
+            hard_block=False,
+            caveats=("Needs confirmation",),
+            applied_rule_versions=("rule@v1",),
+        )
+
+        self.assertEqual(assign_bucket(strong, weights, True, False), "Apply now")
+        self.assertEqual(assign_bucket(strong, weights, False, False, blocked), "Watch")
+        self.assertEqual(assign_bucket(strong, weights, True, True), "Ignore")
+
+    def test_strategic_value_favors_startup_for_sbir_language(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity(
+            title="SBIR drug delivery commercialization opportunity",
+            synopsis="Small business translational therapeutic platform funding.",
+            mechanism="SBIR",
+        )
+
+        startup = strategic_value_score(opportunity, profile, "startup", ("cns_delivery",))
+        academic = strategic_value_score(opportunity, profile, "academic", ("cns_delivery",))
+
+        self.assertGreater(startup, academic)
+        self.assertGreaterEqual(startup, 70.0)
