@@ -6,6 +6,8 @@ from grant_radar.models import (
     EligibilityRule,
     FundingPath,
     LiveOpportunity,
+    MatchDossier,
+    RawRecord,
     ResearchProfile,
     ScoreBreakdown,
     ScoreWeights,
@@ -372,3 +374,184 @@ def assign_bucket(
     if total >= 45 or breakdown.scientific_fit_score >= 70:
         return "Watch"
     return "Ignore"
+
+
+def official_award_link(agency: str | None, source_record_id: str) -> str | None:
+    if not source_record_id or source_record_id.startswith("unknown:"):
+        return None
+    agency_text = (agency or "").lower()
+    if agency_text == "nih":
+        return f"https://reporter.nih.gov/search/{source_record_id}"
+    if agency_text == "nsf":
+        return f"https://www.nsf.gov/awardsearch/showAward?AWD_ID={source_record_id}"
+    return None
+
+
+def matched_path_json(path: FundingPath) -> dict:
+    return {
+        "path_id": path.path_id,
+        "query_family": path.query_family,
+        "agency": path.agency,
+        "program": path.program,
+        "mechanism": path.mechanism,
+        "precedent_strength_score": path.precedent_strength_score,
+        "supporting_award_ids": list(path.supporting_award_ids_json),
+    }
+
+
+def precedent_links(paths) -> tuple[str, ...]:
+    links = []
+    for path in paths:
+        for award_id in path.supporting_award_ids_json:
+            link = official_award_link(path.agency, award_id)
+            if link:
+                links.append(link)
+    return tuple(sorted(set(links)))
+
+
+def risk_penalty(
+    opportunity: LiveOpportunity,
+    raw_record: RawRecord,
+    matched_paths: tuple[FundingPath, ...],
+    eligibility: EligibilityEvaluation,
+    negative_matches: tuple[str, ...],
+    deadline_score: float,
+) -> float:
+    penalty = 0.0
+    if not opportunity.official_url:
+        penalty += 30
+    if not raw_record.raw_payload_path:
+        penalty += 20
+    if opportunity.parse_status == "partial":
+        penalty += 8
+    if eligibility.caveats:
+        penalty += min(20, len(eligibility.caveats) * 5)
+    if negative_matches:
+        penalty += 20
+    if not matched_paths:
+        penalty += 10
+    if deadline_score == 0:
+        penalty += 25
+    return round(penalty, 2)
+
+
+def confidence_score(
+    opportunity: LiveOpportunity,
+    matched_paths: tuple[FundingPath, ...],
+    eligibility: EligibilityEvaluation,
+) -> float:
+    confidence = 100.0
+    if not matched_paths:
+        confidence -= 20
+    if not opportunity.close_date:
+        confidence -= 15
+    if not opportunity.mechanism:
+        confidence -= 10
+    if opportunity.parse_status == "partial":
+        confidence -= 10
+    if eligibility.caveats:
+        confidence -= 20
+    return clamp_score(confidence)
+
+
+def is_closed(opportunity: LiveOpportunity, run_date: str) -> bool:
+    if "closed" in opportunity.status.lower():
+        return True
+    if not opportunity.close_date:
+        return False
+    return parse_iso_date(opportunity.close_date) < parse_iso_date(run_date)
+
+
+def recommended_next_action(bucket: str) -> str:
+    if bucket == "Apply now":
+        return "Apply now: verify source details and start an application plan."
+    if bucket == "Watch":
+        return "Watch: confirm eligibility, deadline, and reissue status before investing effort."
+    return "Ignore: no action unless manual review marks this relevant."
+
+
+def build_match_dossier(
+    *,
+    opportunity_id: int,
+    opportunity: LiveOpportunity,
+    raw_record: RawRecord,
+    profile: ResearchProfile,
+    funding_paths: list[FundingPath],
+    eligibility_rules: list[EligibilityRule],
+    weights: ScoreWeights,
+    track: str,
+    generated_at: str,
+) -> MatchDossier:
+    run_date = generated_at[:10]
+    scientific, deer_sources, matched_families, negative_matches = scientific_fit_score(
+        opportunity, profile
+    )
+    precedent, matched_paths = historical_precedent_score(opportunity, funding_paths)
+    eligibility = evaluate_eligibility(opportunity, track, eligibility_rules)
+    strategic = strategic_value_score(opportunity, profile, track, matched_families)
+    deadline = deadline_effort_score(opportunity.close_date, opportunity.status, run_date)
+    penalty = risk_penalty(
+        opportunity,
+        raw_record,
+        matched_paths,
+        eligibility,
+        negative_matches,
+        deadline,
+    )
+    confidence = confidence_score(opportunity, matched_paths, eligibility)
+    breakdown = ScoreBreakdown(
+        scientific_fit_score=scientific,
+        historical_precedent_score=precedent,
+        eligibility_mechanism_score=eligibility.score,
+        strategic_value_score=strategic,
+        deadline_effort_score=deadline,
+        risk_penalty=penalty,
+        confidence_score=confidence,
+    )
+    closed = is_closed(opportunity, run_date)
+    bucket = assign_bucket(
+        breakdown,
+        weights,
+        eligibility.apply_now_allowed,
+        closed,
+        eligibility,
+    )
+    if eligibility.caveats:
+        deer_sources = tuple(sorted(set((*deer_sources, *profile.eligibility_refs))))
+    if not deer_sources:
+        deer_sources = tuple(profile.source_refs)
+    why_fit = (
+        "Matches profile terms and historical precedent."
+        if matched_paths
+        else "Matches profile terms; historical precedent is weak or missing."
+    )
+    why_not = "; ".join((*eligibility.caveats, *negative_matches)) or (
+        "No deterministic blocker found."
+    )
+    return MatchDossier(
+        opportunity_id=opportunity_id,
+        profile_id=profile.profile_id,
+        score_weight_version_id=weights.version_id,
+        track=track,
+        bucket=bucket,
+        total_score=breakdown.total_score(weights),
+        scientific_fit_score=breakdown.scientific_fit_score,
+        historical_precedent_score=breakdown.historical_precedent_score,
+        eligibility_mechanism_score=breakdown.eligibility_mechanism_score,
+        strategic_value_score=breakdown.strategic_value_score,
+        deadline_effort_score=breakdown.deadline_effort_score,
+        risk_penalty=breakdown.risk_penalty,
+        confidence_score=breakdown.confidence_score,
+        matched_funding_paths_json=tuple(matched_path_json(path) for path in matched_paths),
+        matched_deer_sources_json=deer_sources,
+        precedent_award_links_json=precedent_links(matched_paths),
+        official_opportunity_link=opportunity.official_url,
+        raw_payload_link=raw_record.raw_payload_path,
+        applied_rule_versions_json=eligibility.applied_rule_versions,
+        scoring_engine_version=SCORING_ENGINE_VERSION,
+        eligibility_caveats_json=eligibility.caveats,
+        why_fit_summary=why_fit,
+        why_not_summary=why_not,
+        recommended_next_action=recommended_next_action(bucket),
+        generated_at=generated_at,
+    )

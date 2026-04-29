@@ -11,11 +11,13 @@ from grant_radar.funding_paths import PATH_MINER_VERSION
 from grant_radar.match_score import (
     EligibilityEvaluation,
     assign_bucket,
+    build_match_dossier,
     deadline_effort_score,
     evaluate_eligibility,
     funding_path_matches_opportunity,
     historical_precedent_score,
     normalize_tokens,
+    official_award_link,
     scientific_fit_score,
     strategic_value_score,
 )
@@ -368,3 +370,109 @@ class MatchScorePrimitiveTests(unittest.TestCase):
 
         self.assertGreater(startup, academic)
         self.assertGreaterEqual(startup, 70.0)
+
+
+class MatchDossierBuilderTests(unittest.TestCase):
+    def test_official_award_link_reconstructs_nih_and_nsf_links(self):
+        self.assertEqual(
+            official_award_link("NIH", "12345"),
+            "https://reporter.nih.gov/search/12345",
+        )
+        self.assertEqual(
+            official_award_link("NSF", "2544091"),
+            "https://www.nsf.gov/awardsearch/showAward?AWD_ID=2544091",
+        )
+
+    def test_build_match_dossier_creates_apply_now_with_evidence_links(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity()
+        raw = raw_record()
+        weights = DEFAULT_SCORE_WEIGHTS
+        path = funding_path()
+
+        dossier = build_match_dossier(
+            opportunity_id=1,
+            opportunity=opportunity,
+            raw_record=raw,
+            profile=profile,
+            funding_paths=[path],
+            eligibility_rules=[],
+            weights=weights,
+            track="academic",
+            generated_at="2026-04-28T12:00:00Z",
+        )
+
+        self.assertEqual(dossier.track, "academic")
+        self.assertEqual(dossier.bucket, "Apply now")
+        self.assertGreaterEqual(dossier.total_score, 75.0)
+        self.assertGreaterEqual(dossier.scientific_fit_score, 65.0)
+        self.assertEqual(dossier.official_opportunity_link, opportunity.official_url)
+        self.assertEqual(dossier.raw_payload_link, raw.raw_payload_path)
+        self.assertEqual(
+            dossier.matched_deer_sources_json,
+            ("deer-wiki/topics/cns-delivery.md",),
+        )
+        self.assertEqual(
+            dossier.precedent_award_links_json[0],
+            "https://reporter.nih.gov/search/12345",
+        )
+        self.assertEqual(dossier.matched_funding_paths_json[0]["path_id"], "fp_cns")
+
+    def test_build_match_dossier_blocks_nsf_career_from_apply_now(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity(
+            agency="NSF",
+            mechanism="CAREER",
+            title="NSF CAREER protein delivery nanomedicine opportunity",
+            synopsis="Blood brain barrier drug delivery platform.",
+        )
+        rule = EligibilityRule(
+            rule_id="nsf_career_adjunct_caveat",
+            rule_version="2026-04-26",
+            track="academic",
+            agencies=("NSF",),
+            mechanisms=("CAREER",),
+            condition="Adjunct appointment.",
+            outcome="Block Apply now unless eligibility is documented.",
+            severity="block_apply_now",
+            official_policy_url="https://www.nsf.gov/funding/early-career-researchers",
+            manual_confirmation_required=True,
+        )
+
+        dossier = build_match_dossier(
+            opportunity_id=1,
+            opportunity=opportunity,
+            raw_record=raw_record(),
+            profile=profile,
+            funding_paths=[funding_path(agency="NSF", mechanism="CAREER")],
+            eligibility_rules=[rule],
+            weights=DEFAULT_SCORE_WEIGHTS,
+            track="academic",
+            generated_at="2026-04-28T12:00:00Z",
+        )
+
+        self.assertEqual(dossier.bucket, "Watch")
+        self.assertIn(
+            "nsf_career_adjunct_caveat@2026-04-26",
+            dossier.applied_rule_versions_json,
+        )
+        self.assertGreater(len(dossier.eligibility_caveats_json), 0)
+
+    def test_build_match_dossier_scores_closed_opportunity_ignore(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity(close_date="2026-04-01", status="posted")
+
+        dossier = build_match_dossier(
+            opportunity_id=1,
+            opportunity=opportunity,
+            raw_record=raw_record(),
+            profile=profile,
+            funding_paths=[funding_path()],
+            eligibility_rules=[],
+            weights=DEFAULT_SCORE_WEIGHTS,
+            track="academic",
+            generated_at="2026-04-28T12:00:00Z",
+        )
+
+        self.assertEqual(dossier.deadline_effort_score, 0.0)
+        self.assertEqual(dossier.bucket, "Ignore")
