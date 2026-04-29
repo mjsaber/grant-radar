@@ -18,6 +18,7 @@ from grant_radar.match_score import (
     historical_precedent_score,
     normalize_tokens,
     official_award_link,
+    run_match_dossier_scoring,
     scientific_fit_score,
     strategic_value_score,
 )
@@ -31,6 +32,7 @@ from grant_radar.models import (
 )
 from grant_radar.profiles import profile_from_dict
 from grant_radar.repositories import (
+    FundingPathRepository,
     LiveOpportunityRepository,
     MatchDossierRepository,
     RawRecordRepository,
@@ -476,3 +478,64 @@ class MatchDossierBuilderTests(unittest.TestCase):
 
         self.assertEqual(dossier.deadline_effort_score, 0.0)
         self.assertEqual(dossier.bucket, "Ignore")
+
+
+class MatchScoreRunnerTests(unittest.TestCase):
+    def test_runner_requires_profile_before_scoring(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            seed_default_score_weights(paths)
+            seed_default_eligibility_rules(paths)
+
+            with self.assertRaisesRegex(RuntimeError, "Run profile import"):
+                run_match_dossier_scoring(
+                    paths,
+                    generated_at="2026-04-28T12:00:00Z",
+                )
+
+    def test_runner_returns_zero_when_no_live_opportunities_exist(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            summary = run_match_dossier_scoring(
+                paths,
+                generated_at="2026-04-28T12:00:00Z",
+            )
+
+        self.assertEqual(summary.opportunities_seen, 0)
+        self.assertEqual(summary.dossiers_written, 0)
+
+    def test_runner_scores_live_opportunity_for_both_tracks(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_live_opportunity(paths)
+            FundingPathRepository(paths).upsert(funding_path())
+
+            summary = run_match_dossier_scoring(
+                paths,
+                generated_at="2026-04-28T12:00:00Z",
+            )
+            dossiers = MatchDossierRepository(paths).list_all()
+
+        self.assertEqual(summary.opportunities_seen, 1)
+        self.assertEqual(summary.tracks_scored, ("academic", "startup"))
+        self.assertEqual(summary.dossiers_written, 2)
+        self.assertEqual(len(dossiers), 2)
+        self.assertEqual({dossier.track for dossier in dossiers}, {"academic", "startup"})
+
+    def test_runner_track_filter_scores_only_requested_track(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_live_opportunity(paths)
+            FundingPathRepository(paths).upsert(funding_path())
+
+            summary = run_match_dossier_scoring(
+                paths,
+                track="academic",
+                generated_at="2026-04-28T12:00:00Z",
+            )
+            dossiers = MatchDossierRepository(paths).list_all()
+
+        self.assertEqual(summary.tracks_scored, ("academic",))
+        self.assertEqual(summary.dossiers_written, 1)
+        self.assertEqual(dossiers[0].track, "academic")

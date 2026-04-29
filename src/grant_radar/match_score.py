@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
+from grant_radar.config import AppPaths
 from grant_radar.models import (
     EligibilityRule,
     FundingPath,
@@ -11,6 +12,14 @@ from grant_radar.models import (
     ResearchProfile,
     ScoreBreakdown,
     ScoreWeights,
+)
+from grant_radar.profiles import require_research_profile
+from grant_radar.repositories import (
+    EligibilityRuleRepository,
+    FundingPathRepository,
+    LiveOpportunityRepository,
+    MatchDossierRepository,
+    ScoreWeightRepository,
 )
 
 
@@ -54,6 +63,16 @@ class EligibilityEvaluation:
     hard_block: bool
     caveats: tuple[str, ...]
     applied_rule_versions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class MatchScoreSummary:
+    opportunities_seen: int
+    tracks_scored: tuple[str, ...]
+    dossiers_written: int
+    apply_now: int
+    watch: int
+    ignore: int
 
 
 def today_iso() -> str:
@@ -554,4 +573,73 @@ def build_match_dossier(
         why_not_summary=why_not,
         recommended_next_action=recommended_next_action(bucket),
         generated_at=generated_at,
+    )
+
+
+def selected_tracks(track: str) -> tuple[str, ...]:
+    if track == "all":
+        return ("academic", "startup")
+    if track in ("academic", "startup"):
+        return (track,)
+    raise ValueError("track must be academic, startup, or all")
+
+
+def generated_at_now() -> str:
+    return (
+        datetime.now(UTC)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+
+
+def run_match_dossier_scoring(
+    paths: AppPaths,
+    *,
+    track: str = "all",
+    generated_at: str | None = None,
+    limit: int | None = None,
+) -> MatchScoreSummary:
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be a positive integer")
+
+    run_generated_at = generated_at or generated_at_now()
+    tracks = selected_tracks(track)
+    profile = require_research_profile(paths)
+    weights = ScoreWeightRepository(paths).get_active()
+    opportunities = LiveOpportunityRepository(paths).list_current_with_ids_and_raw_records()
+    if limit is not None:
+        opportunities = opportunities[:limit]
+    funding_paths = FundingPathRepository(paths).list_all()
+    eligibility_rules = EligibilityRuleRepository(paths).list_all()
+    repository = MatchDossierRepository(paths)
+    bucket_counts = {"Apply now": 0, "Watch": 0, "Ignore": 0}
+    dossiers_written = 0
+
+    for opportunity_id, opportunity, raw_record in opportunities:
+        if opportunity.parse_status == "parse_error":
+            continue
+        for selected_track in tracks:
+            dossier = build_match_dossier(
+                opportunity_id=opportunity_id,
+                opportunity=opportunity,
+                raw_record=raw_record,
+                profile=profile,
+                funding_paths=funding_paths,
+                eligibility_rules=eligibility_rules,
+                weights=weights,
+                track=selected_track,
+                generated_at=run_generated_at,
+            )
+            repository.upsert(dossier)
+            bucket_counts[dossier.bucket] += 1
+            dossiers_written += 1
+
+    return MatchScoreSummary(
+        opportunities_seen=len(opportunities),
+        tracks_scored=tracks,
+        dossiers_written=dossiers_written,
+        apply_now=bucket_counts["Apply now"],
+        watch=bucket_counts["Watch"],
+        ignore=bucket_counts["Ignore"],
     )
