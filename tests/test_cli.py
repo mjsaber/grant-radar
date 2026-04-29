@@ -664,3 +664,91 @@ class CliTests(unittest.TestCase):
         self.assertIn("Funding paths mine", result.stdout)
         self.assertIn("awards=0", result.stdout)
         self.assertIn("paths=0", result.stdout)
+
+    def test_match_dossiers_score_rejects_prod_environment_before_profile(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "match-dossiers",
+                    "score",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production match dossier scoring is disabled", result.stderr)
+        self.assertNotIn("Run profile import", result.stderr)
+
+    def test_match_dossiers_score_empty_database_reports_zero_after_profile_import(self):
+        profile_payload = {
+            "profile_id": "deer-profile-2026-04-28",
+            "generated_at": "2026-04-28T12:00:00Z",
+            "wiki_commit": "abc123",
+            "generator_version": "profile-builder:v1",
+            "topic_terms": ["nanomedicine"],
+            "query_families": [],
+            "source_refs": ["deer-wiki/index.md"],
+            "embedding_refs": [],
+            "academic_track": {"pi_eligible": True},
+            "startup_track": {"mechanisms": ["SBIR", "STTR"]},
+            "eligibility_refs": ["deer-wiki/sources/S15-eligibility-profile.md"],
+            "negative_filters": [],
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "profile.json"
+            profile_path.write_text(json.dumps(profile_payload), encoding="utf-8")
+            import_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "profile",
+                    "import",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--profile-json",
+                    str(profile_path),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "match-dossiers",
+                    "score",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--generated-at",
+                    "2026-04-28T12:00:00Z",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertEqual(import_result.returncode, 0, import_result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Match dossiers score", result.stdout)
+        self.assertIn("opportunities=0", result.stdout)
+        self.assertIn("dossiers=0", result.stdout)

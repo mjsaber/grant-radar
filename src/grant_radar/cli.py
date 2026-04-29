@@ -7,6 +7,7 @@ from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
 from grant_radar.funding_paths import run_funding_path_mine
 from grant_radar.live_opportunities import DEFAULT_LIVE_SOURCES, run_live_opportunity_fetch
+from grant_radar.match_score import run_match_dossier_scoring
 from grant_radar.nih_reporter import DEFAULT_FISCAL_YEARS, run_nih_reporter_fetch
 from grant_radar.nsf_awards import (
     DEFAULT_DATE_START as DEFAULT_NSF_DATE_START,
@@ -83,6 +84,20 @@ def build_parser() -> argparse.ArgumentParser:
     funding_mine.add_argument("--env", choices=("test", "prod"), default="test")
     funding_mine.add_argument("--min-awards", type=int, default=1)
     funding_mine.add_argument("--generated-at", default=None)
+
+    match_dossiers = subparsers.add_parser("match-dossiers")
+    match_subparsers = match_dossiers.add_subparsers(
+        dest="match_dossiers_command", required=True
+    )
+
+    match_score = match_subparsers.add_parser("score")
+    match_score.add_argument("--repo-root", required=True)
+    match_score.add_argument("--env", choices=("test", "prod"), default="test")
+    match_score.add_argument(
+        "--track", choices=("academic", "startup", "all"), default="all"
+    )
+    match_score.add_argument("--generated-at", default=None)
+    match_score.add_argument("--limit", type=int, default=None)
 
     live_opportunities = subparsers.add_parser("live-opportunities")
     live_subparsers = live_opportunities.add_subparsers(
@@ -280,6 +295,37 @@ def main(argv: list[str] | None = None) -> int:
                 f"paths={summary.paths_built} "
                 f"written={summary.paths_written} "
                 f"skipped={summary.awards_skipped}"
+            )
+            return 0
+
+    if args.command == "match-dossiers":
+        if args.env == "prod":
+            print(
+                "production match dossier scoring is disabled during test phase",
+                file=sys.stderr,
+            )
+            return 1
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
+        initialize_storage(paths)
+
+        if args.match_dossiers_command == "score":
+            try:
+                summary = run_match_dossier_scoring(
+                    paths,
+                    track=args.track,
+                    generated_at=args.generated_at,
+                    limit=args.limit,
+                )
+            except (ValueError, ProfileNotFoundError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            print(
+                f"Match dossiers score: opportunities={summary.opportunities_seen} "
+                f"tracks={','.join(summary.tracks_scored)} "
+                f"dossiers={summary.dossiers_written} "
+                f"apply_now={summary.apply_now} "
+                f"watch={summary.watch} "
+                f"ignore={summary.ignore}"
             )
             return 0
 
