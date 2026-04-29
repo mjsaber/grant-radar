@@ -8,10 +8,12 @@ from grant_radar.models import (
     FundingPath,
     HistoricalAward,
     LiveOpportunity,
+    MatchDossier,
     OpportunityAlias,
     OpportunityGroup,
     RawRecord,
     ResearchProfile,
+    ScoreWeights,
 )
 from grant_radar.profiles import (
     ProfileNotFoundError,
@@ -489,6 +491,30 @@ class FundingPathRepository:
         return int(row[0])
 
 
+class ScoreWeightRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def get_active(self) -> ScoreWeights:
+        with connect(self.paths) as connection:
+            row = connection.execute(
+                """
+                select
+                    version_id,
+                    scientific_fit_weight,
+                    historical_precedent_weight,
+                    eligibility_mechanism_weight,
+                    strategic_value_weight,
+                    deadline_effort_weight
+                from score_weight_versions
+                where is_active = 1
+                """
+            ).fetchone()
+        if row is None:
+            raise ValueError("No active score weight version found. Run init-storage first.")
+        return ScoreWeights(*row)
+
+
 def live_opportunity_from_row(row) -> LiveOpportunity:
     return LiveOpportunity(
         raw_record_id=row[0],
@@ -651,6 +677,52 @@ class LiveOpportunityRepository:
             ).fetchall()
         return [live_opportunity_from_row(row) for row in rows]
 
+    def list_current_with_ids_and_raw_records(
+        self,
+    ) -> list[tuple[int, LiveOpportunity, RawRecord]]:
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select
+                    lo.id,
+                    lo.raw_record_id,
+                    lo.source_system,
+                    lo.source_record_id,
+                    lo.official_url,
+                    lo.title,
+                    lo.synopsis,
+                    lo.agency,
+                    lo.mechanism,
+                    lo.applicant_types_json,
+                    lo.eligibility_text,
+                    lo.posted_date,
+                    lo.close_date,
+                    lo.status,
+                    lo.parsed_fields_hash,
+                    lo.parser_version,
+                    lo.parse_status,
+                    lo.parse_notes,
+                    rr.source_system,
+                    rr.source_record_id,
+                    rr.official_url,
+                    rr.fetched_at,
+                    rr.retrieval_query,
+                    rr.raw_payload_path,
+                    rr.parsed_fields_hash,
+                    rr.parser_version,
+                    rr.source_status,
+                    rr.content_sha256
+                from live_opportunities lo
+                join raw_records rr on rr.id = lo.raw_record_id
+                where lo.is_current = 1
+                order by lo.source_system, lo.source_record_id
+                """
+            ).fetchall()
+        return [
+            (int(row[0]), live_opportunity_from_row(row[1:18]), RawRecord(*row[18:]))
+            for row in rows
+        ]
+
     def count_current(self, source_system: str, source_record_id: str) -> int:
         with connect(self.paths) as connection:
             row = connection.execute(
@@ -676,6 +748,203 @@ class LiveOpportunityRepository:
                 """,
                 (source_system, source_record_id),
             ).fetchone()
+        return int(row[0])
+
+
+MATCH_DOSSIER_SORT_COLUMNS = {
+    "total_score",
+    "scientific_fit_score",
+    "historical_precedent_score",
+    "eligibility_mechanism_score",
+    "strategic_value_score",
+    "deadline_effort_score",
+    "confidence_score",
+}
+
+
+def match_dossier_from_row(row) -> MatchDossier:
+    return MatchDossier(
+        opportunity_id=row[0],
+        profile_id=row[1],
+        score_weight_version_id=row[2],
+        track=row[3],
+        bucket=row[4],
+        total_score=row[5],
+        scientific_fit_score=row[6],
+        historical_precedent_score=row[7],
+        eligibility_mechanism_score=row[8],
+        strategic_value_score=row[9],
+        deadline_effort_score=row[10],
+        risk_penalty=row[11],
+        confidence_score=row[12],
+        matched_funding_paths_json=tuple(json.loads(row[13])),
+        matched_deer_sources_json=tuple(json.loads(row[14])),
+        precedent_award_links_json=tuple(json.loads(row[15])),
+        official_opportunity_link=row[16],
+        raw_payload_link=row[17],
+        applied_rule_versions_json=tuple(json.loads(row[18])),
+        scoring_engine_version=row[19],
+        eligibility_caveats_json=tuple(json.loads(row[20])),
+        why_fit_summary=row[21],
+        why_not_summary=row[22],
+        recommended_next_action=row[23],
+        generated_at=row[24],
+    )
+
+
+class MatchDossierRepository:
+    def __init__(self, paths: AppPaths):
+        self.paths = paths
+
+    def upsert(self, dossier: MatchDossier) -> int:
+        with connect(self.paths) as connection:
+            connection.execute(
+                """
+                insert into match_dossiers (
+                    opportunity_id,
+                    profile_id,
+                    score_weight_version_id,
+                    track,
+                    bucket,
+                    total_score,
+                    scientific_fit_score,
+                    historical_precedent_score,
+                    eligibility_mechanism_score,
+                    strategic_value_score,
+                    deadline_effort_score,
+                    risk_penalty,
+                    confidence_score,
+                    matched_funding_paths_json,
+                    matched_deer_sources_json,
+                    precedent_award_links_json,
+                    official_opportunity_link,
+                    raw_payload_link,
+                    applied_rule_versions_json,
+                    scoring_engine_version,
+                    eligibility_caveats_json,
+                    why_fit_summary,
+                    why_not_summary,
+                    recommended_next_action,
+                    generated_at
+                ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                on conflict(
+                    opportunity_id,
+                    track,
+                    profile_id,
+                    score_weight_version_id,
+                    scoring_engine_version,
+                    generated_at
+                ) do update set
+                    bucket = excluded.bucket,
+                    total_score = excluded.total_score,
+                    scientific_fit_score = excluded.scientific_fit_score,
+                    historical_precedent_score = excluded.historical_precedent_score,
+                    eligibility_mechanism_score = excluded.eligibility_mechanism_score,
+                    strategic_value_score = excluded.strategic_value_score,
+                    deadline_effort_score = excluded.deadline_effort_score,
+                    risk_penalty = excluded.risk_penalty,
+                    confidence_score = excluded.confidence_score,
+                    matched_funding_paths_json = excluded.matched_funding_paths_json,
+                    matched_deer_sources_json = excluded.matched_deer_sources_json,
+                    precedent_award_links_json = excluded.precedent_award_links_json,
+                    official_opportunity_link = excluded.official_opportunity_link,
+                    raw_payload_link = excluded.raw_payload_link,
+                    applied_rule_versions_json = excluded.applied_rule_versions_json,
+                    eligibility_caveats_json = excluded.eligibility_caveats_json,
+                    why_fit_summary = excluded.why_fit_summary,
+                    why_not_summary = excluded.why_not_summary,
+                    recommended_next_action = excluded.recommended_next_action
+                """,
+                (
+                    dossier.opportunity_id,
+                    dossier.profile_id,
+                    dossier.score_weight_version_id,
+                    dossier.track,
+                    dossier.bucket,
+                    dossier.total_score,
+                    dossier.scientific_fit_score,
+                    dossier.historical_precedent_score,
+                    dossier.eligibility_mechanism_score,
+                    dossier.strategic_value_score,
+                    dossier.deadline_effort_score,
+                    dossier.risk_penalty,
+                    dossier.confidence_score,
+                    json.dumps(list(dossier.matched_funding_paths_json), sort_keys=True),
+                    json.dumps(list(dossier.matched_deer_sources_json), sort_keys=True),
+                    json.dumps(list(dossier.precedent_award_links_json), sort_keys=True),
+                    dossier.official_opportunity_link,
+                    dossier.raw_payload_link,
+                    json.dumps(list(dossier.applied_rule_versions_json), sort_keys=True),
+                    dossier.scoring_engine_version,
+                    json.dumps(list(dossier.eligibility_caveats_json), sort_keys=True),
+                    dossier.why_fit_summary,
+                    dossier.why_not_summary,
+                    dossier.recommended_next_action,
+                    dossier.generated_at,
+                ),
+            )
+            row = connection.execute(
+                """
+                select id from match_dossiers
+                where opportunity_id = ?
+                  and track = ?
+                  and profile_id = ?
+                  and score_weight_version_id = ?
+                  and scoring_engine_version = ?
+                  and generated_at = ?
+                """,
+                (
+                    dossier.opportunity_id,
+                    dossier.track,
+                    dossier.profile_id,
+                    dossier.score_weight_version_id,
+                    dossier.scoring_engine_version,
+                    dossier.generated_at,
+                ),
+            ).fetchone()
+        return int(row[0])
+
+    def list_all(self, sort_by: str = "total_score") -> list[MatchDossier]:
+        if sort_by not in MATCH_DOSSIER_SORT_COLUMNS:
+            raise ValueError(f"unsupported dossier sort column: {sort_by}")
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                f"""
+                select
+                    opportunity_id,
+                    profile_id,
+                    score_weight_version_id,
+                    track,
+                    bucket,
+                    total_score,
+                    scientific_fit_score,
+                    historical_precedent_score,
+                    eligibility_mechanism_score,
+                    strategic_value_score,
+                    deadline_effort_score,
+                    risk_penalty,
+                    confidence_score,
+                    matched_funding_paths_json,
+                    matched_deer_sources_json,
+                    precedent_award_links_json,
+                    official_opportunity_link,
+                    raw_payload_link,
+                    applied_rule_versions_json,
+                    scoring_engine_version,
+                    eligibility_caveats_json,
+                    why_fit_summary,
+                    why_not_summary,
+                    recommended_next_action,
+                    generated_at
+                from match_dossiers
+                order by {sort_by} desc, total_score desc, opportunity_id asc, track asc
+                """
+            ).fetchall()
+        return [match_dossier_from_row(row) for row in rows]
+
+    def count_all(self) -> int:
+        with connect(self.paths) as connection:
+            row = connection.execute("select count(*) from match_dossiers").fetchone()
         return int(row[0])
 
 

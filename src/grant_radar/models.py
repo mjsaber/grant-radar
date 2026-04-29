@@ -240,6 +240,73 @@ class ScoreBreakdown:
 
 
 @dataclass(frozen=True)
+class MatchDossier:
+    opportunity_id: int
+    profile_id: str
+    score_weight_version_id: str
+    track: Track
+    bucket: str
+    total_score: float
+    scientific_fit_score: float
+    historical_precedent_score: float
+    eligibility_mechanism_score: float
+    strategic_value_score: float
+    deadline_effort_score: float
+    risk_penalty: float
+    confidence_score: float
+    matched_funding_paths_json: tuple[Any, ...]
+    matched_deer_sources_json: tuple[str, ...]
+    precedent_award_links_json: tuple[str, ...]
+    official_opportunity_link: str
+    raw_payload_link: str
+    applied_rule_versions_json: tuple[str, ...]
+    scoring_engine_version: str
+    eligibility_caveats_json: tuple[str, ...]
+    why_fit_summary: str
+    why_not_summary: str
+    recommended_next_action: str
+    generated_at: str
+
+    def __post_init__(self) -> None:
+        validate_utc_timestamp(self.generated_at)
+        if self.opportunity_id < 1:
+            raise ValueError("opportunity_id must be positive")
+        if not self.profile_id:
+            raise ValueError("profile_id is required")
+        if not self.score_weight_version_id:
+            raise ValueError("score_weight_version_id is required")
+        if self.track not in ("academic", "startup"):
+            raise ValueError(f"invalid track: {self.track}")
+        if self.bucket not in ("Apply now", "Watch", "Ignore"):
+            raise ValueError(f"invalid bucket: {self.bucket}")
+        for field_name, value in (
+            ("total_score", self.total_score),
+            ("scientific_fit_score", self.scientific_fit_score),
+            ("historical_precedent_score", self.historical_precedent_score),
+            ("eligibility_mechanism_score", self.eligibility_mechanism_score),
+            ("strategic_value_score", self.strategic_value_score),
+            ("deadline_effort_score", self.deadline_effort_score),
+            ("confidence_score", self.confidence_score),
+        ):
+            if value < 0 or value > 100:
+                raise ValueError(f"{field_name} must be between 0 and 100")
+        if self.risk_penalty < 0:
+            raise ValueError("risk_penalty must be non-negative")
+        if not self.official_opportunity_link.startswith(("http://", "https://")):
+            raise ValueError("official_opportunity_link must be an HTTP URL")
+        if not self.raw_payload_link:
+            raise ValueError("raw_payload_link is required")
+        if not self.scoring_engine_version:
+            raise ValueError("scoring_engine_version is required")
+        if not self.why_fit_summary:
+            raise ValueError("why_fit_summary is required")
+        if not self.why_not_summary:
+            raise ValueError("why_not_summary is required")
+        if not self.recommended_next_action:
+            raise ValueError("recommended_next_action is required")
+
+
+@dataclass(frozen=True)
 class EligibilityRule:
     rule_id: str
     rule_version: str
