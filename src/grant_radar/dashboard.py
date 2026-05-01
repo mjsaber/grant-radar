@@ -179,13 +179,14 @@ def load_dashboard_snapshot(
 
     filters = []
     params: list[str] = []
+    filters.append("md.generated_at = (select max(generated_at) from match_dossiers)")
     if bucket is not None:
         filters.append("md.bucket = ?")
         params.append(bucket)
     if track != "all":
         filters.append("md.track = ?")
         params.append(track)
-    where_sql = "where " + " and ".join(filters) if filters else ""
+    where_sql = "where " + " and ".join(filters)
 
     with connect(paths) as connection:
         rows = connection.execute(

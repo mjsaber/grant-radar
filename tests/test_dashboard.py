@@ -143,6 +143,32 @@ class DashboardReadModelTests(unittest.TestCase):
         self.assertEqual(snapshot.bucket_counts["Apply now"], 1)
         self.assertEqual(snapshot.track_counts["startup"], 1)
 
+    def test_snapshot_uses_latest_scoring_snapshot_by_default(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            opportunity_id, _opportunity, _raw = insert_live_opportunity(paths)
+            repository = MatchDossierRepository(paths)
+            repository.upsert(
+                match_dossier(
+                    opportunity_id,
+                    total_score=40.0,
+                    generated_at="2026-04-28T12:00:00Z",
+                )
+            )
+            repository.upsert(
+                match_dossier(
+                    opportunity_id,
+                    total_score=90.0,
+                    generated_at="2026-05-01T12:00:00Z",
+                )
+            )
+
+            snapshot = load_dashboard_snapshot(paths)
+
+        self.assertEqual(snapshot.dossier_count, 1)
+        self.assertEqual(snapshot.dossiers[0].total_score, 90.0)
+        self.assertEqual(snapshot.dossiers[0].scored_at, "2026-05-01T12:00:00Z")
+
     def test_snapshot_rejects_invalid_sort_bucket_and_track(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = initialized_paths(tmpdir)
