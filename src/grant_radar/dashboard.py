@@ -1,6 +1,7 @@
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -317,3 +318,388 @@ def load_dashboard_snapshot(
         raw_fetched_at_max=max(raw_fetch_times) if raw_fetch_times else None,
         profile_missing=profile_missing(paths),
     )
+
+
+def html_text(value: object) -> str:
+    if value is None:
+        return ""
+    return escape(str(value), quote=True)
+
+
+def score_value(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+def safe_external_url(url: str) -> bool:
+    return url.startswith(("http://", "https://"))
+
+
+def external_link(url: str, label: str) -> str:
+    escaped_url = html_text(url)
+    escaped_label = html_text(label)
+    if not url:
+        return '<span class="missing-link">Missing link</span>'
+    if not safe_external_url(url):
+        return f'<span class="missing-link">Untrusted link: {escaped_label}</span>'
+    return (
+        f'<a href="{escaped_url}" target="_blank" '
+        f'rel="noopener noreferrer">{escaped_label}</a>'
+    )
+
+
+def local_ref_link(paths_or_ref: str, label: str | None = None) -> str:
+    escaped_path = html_text(paths_or_ref)
+    escaped_label = html_text(label or paths_or_ref)
+    return f'<span class="local-ref" title="{escaped_path}">{escaped_label}</span>'
+
+
+def render_count_chips(snapshot: DashboardSnapshot) -> str:
+    chips = []
+    for bucket in DASHBOARD_BUCKETS:
+        css_bucket = bucket.lower().replace(" ", "-")
+        chips.append(
+            f'<span class="chip bucket-{css_bucket}">'
+            f"{html_text(bucket)} {snapshot.bucket_counts.get(bucket, 0)}"
+            "</span>"
+        )
+    return "".join(chips)
+
+
+def render_score_grid(dossier: DashboardDossier) -> str:
+    score_pairs = (
+        ("total_score", dossier.total_score),
+        ("scientific_fit_score", dossier.scientific_fit_score),
+        ("historical_precedent_score", dossier.historical_precedent_score),
+        ("eligibility_mechanism_score", dossier.eligibility_mechanism_score),
+        ("strategic_value_score", dossier.strategic_value_score),
+        ("deadline_effort_score", dossier.deadline_effort_score),
+        ("risk_penalty", dossier.risk_penalty),
+        ("confidence_score", dossier.confidence_score),
+    )
+    return "".join(
+        '<div class="score-pill">'
+        f'<span class="score-label">{html_text(name)}</span>'
+        f"<strong>{score_value(value)}</strong>"
+        "</div>"
+        for name, value in score_pairs
+    )
+
+
+def render_link_list(items: tuple[str, ...], empty_text: str, external: bool) -> str:
+    if not items:
+        return f'<p class="muted">{html_text(empty_text)}</p>'
+    rendered_items = []
+    for item in items:
+        body = external_link(item, item) if external else local_ref_link(item)
+        rendered_items.append(f"<li>{body}</li>")
+    return "<ul>" + "".join(rendered_items) + "</ul>"
+
+
+def render_funding_paths(paths: tuple[dict[str, Any], ...]) -> str:
+    if not paths:
+        return '<p class="muted">No matched funding paths.</p>'
+    items = []
+    for path in paths:
+        title = path.get("path_id", "funding path")
+        detail = " · ".join(
+            html_text(value)
+            for value in (
+                path.get("agency"),
+                path.get("mechanism"),
+                path.get("query_family"),
+            )
+            if value
+        )
+        strength = path.get("precedent_strength_score")
+        strength_text = (
+            f" · precedent {score_value(float(strength))}"
+            if isinstance(strength, (int, float))
+            else ""
+        )
+        items.append(
+            "<li>"
+            f"<strong>{html_text(title)}</strong>"
+            f'<div class="muted">{detail}{html_text(strength_text)}</div>'
+            "</li>"
+        )
+    return "<ul>" + "".join(items) + "</ul>"
+
+
+def render_dossier_detail(dossier: DashboardDossier, index: int) -> str:
+    caveats = (
+        render_link_list(dossier.eligibility_caveats, "No eligibility caveats.", False)
+        if dossier.eligibility_caveats
+        else '<p class="muted">No eligibility caveats.</p>'
+    )
+    raw_link_status = (
+        ""
+        if dossier.raw_payload_exists
+        else ' <span class="warning">missing on disk</span>'
+    )
+    return f"""
+    <details class="dossier-detail" id="dossier-{index}" {'open' if index == 0 else ''}>
+      <summary>{html_text(dossier.title)} dossier</summary>
+      <div class="dossier-panel">
+        <div class="dossier-header">
+          <h3>{html_text(dossier.title)}</h3>
+          <span class="chip">{html_text(dossier.bucket)}</span>
+          <span class="chip">{html_text(dossier.track)}</span>
+        </div>
+        <div class="score-grid">{render_score_grid(dossier)}</div>
+        <section><h4>Why Fit</h4><p>{html_text(dossier.why_fit_summary)}</p></section>
+        <section><h4>Why Not</h4><p>{html_text(dossier.why_not_summary)}</p></section>
+        <section><h4>Next Action</h4><p>{html_text(dossier.recommended_next_action)}</p></section>
+        <section><h4>Eligibility Caveats</h4>{caveats}</section>
+        <section><h4>Funding Paths</h4>{render_funding_paths(dossier.matched_funding_paths)}</section>
+        <section><h4>Precedent Awards</h4>{render_link_list(dossier.precedent_award_links, "No precedent award links.", True)}</section>
+        <section><h4>Deer Sources</h4>{render_link_list(dossier.matched_deer_sources, "No matched deer sources.", False)}</section>
+        <section class="links">
+          {external_link(dossier.official_opportunity_link, "Official source")}
+          <span>{local_ref_link(dossier.raw_payload_link, "Raw payload")}{raw_link_status}</span>
+        </section>
+      </div>
+    </details>
+    """
+
+
+def render_dossier_row(dossier: DashboardDossier, index: int) -> str:
+    agency = dossier.agency or "Unknown"
+    mechanism = dossier.mechanism or "Unknown mechanism"
+    caveat = "Yes" if dossier.eligibility_caveats else "No"
+    return f"""
+    <tr data-track="{html_text(dossier.track)}"
+        data-bucket="{html_text(dossier.bucket)}"
+        data-agency="{html_text(agency)}">
+      <td><span class="bucket-label">{html_text(dossier.bucket)}</span></td>
+      <td>
+        <strong>{html_text(dossier.title)}</strong>
+        <div class="muted">{html_text(dossier.track)} · {html_text(agency)} · {html_text(mechanism)} · close {html_text(dossier.close_date or "unknown")}</div>
+      </td>
+      <td data-score="total_score">{score_value(dossier.total_score)}</td>
+      <td class="compact-scores">{render_score_grid(dossier)}</td>
+      <td>{html_text(caveat)}</td>
+      <td>{score_value(dossier.confidence_score)}</td>
+      <td>{external_link(dossier.official_opportunity_link, "Open")}</td>
+      <td><a href="#dossier-{index}">Dossier</a></td>
+    </tr>
+    """
+
+
+def render_empty_state(snapshot: DashboardSnapshot) -> str:
+    profile_text = (
+        " Import a profile with profile import before scoring."
+        if snapshot.profile_missing
+        else ""
+    )
+    return (
+        '<div class="empty-state">'
+        "<h2>No scored dossiers found</h2>"
+        "<p>Run grant-radar match-dossiers score before exporting the dashboard."
+        f"{profile_text}</p>"
+        "</div>"
+    )
+
+
+def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
+    rows = "\n".join(
+        render_dossier_row(dossier, index)
+        for index, dossier in enumerate(snapshot.dossiers)
+    )
+    details = "\n".join(
+        render_dossier_detail(dossier, index)
+        for index, dossier in enumerate(snapshot.dossiers)
+    )
+    empty_state = render_empty_state(snapshot) if not snapshot.dossiers else ""
+    bucket_options = "".join(
+        f'<option value="{html_text(bucket)}">{html_text(bucket)}</option>'
+        for bucket in DASHBOARD_BUCKETS
+    )
+    agency_options = "".join(
+        f'<option value="{html_text(agency)}">{html_text(agency)} ({count})</option>'
+        for agency, count in snapshot.agency_counts.items()
+    )
+    sort_options = "".join(
+        f'<option value="{html_text(column)}" '
+        f'{"selected" if column == snapshot.sort_by else ""}>{html_text(column)}</option>'
+        for column in sorted(DASHBOARD_SORT_COLUMNS)
+    )
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Grant Radar Dashboard</title>
+  <style>
+    :root {{
+      --bg: #fff7ed;
+      --card: #ffffff;
+      --card-soft: #fffaf6;
+      --border: #f0d2bf;
+      --accent: #ea580c;
+      --accent-soft: #fed7aa;
+      --text: #29201c;
+      --muted: #8b6f62;
+      --warning: #9a3412;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }}
+    a {{ color: var(--accent); }}
+    a:focus, button:focus, select:focus {{ outline: 3px solid var(--accent-soft); outline-offset: 2px; }}
+    .shell {{ max-width: 1480px; margin: 0 auto; padding: 24px; }}
+    header, .summary, .card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: 0 16px 50px rgba(154, 52, 18, 0.08);
+    }}
+    header {{ padding: 20px; margin-bottom: 16px; display: flex; justify-content: space-between; gap: 16px; }}
+    .subtitle, .muted {{ color: var(--muted); }}
+    .theme-name {{ color: var(--warning); font-weight: 700; }}
+    .summary {{ padding: 14px; margin-bottom: 16px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }}
+    .chip, .bucket-label {{
+      display: inline-flex;
+      align-items: center;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--warning);
+      padding: 5px 9px;
+      font-size: 12px;
+      font-weight: 700;
+      margin-right: 6px;
+    }}
+    .bucket-apply-now {{ background: var(--accent); color: white; }}
+    .bucket-watch {{ background: var(--accent-soft); color: var(--warning); }}
+    .bucket-ignore {{ background: #f5e7dc; color: #6b5b50; }}
+    .controls {{ display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }}
+    .controls select, .controls button {{
+      border: 1px solid var(--border);
+      background: var(--card-soft);
+      border-radius: 10px;
+      padding: 8px 10px;
+      color: var(--text);
+    }}
+    .layout {{ display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(360px, .85fr); gap: 16px; }}
+    table {{ width: 100%; border-collapse: collapse; }}
+    th, td {{ border-bottom: 1px solid #f7e3d7; padding: 10px; text-align: left; vertical-align: top; }}
+    th {{ color: var(--muted); font-size: 12px; text-transform: uppercase; }}
+    .score-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }}
+    .compact-scores .score-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: 11px; }}
+    .score-pill {{ border: 1px solid #f7e3d7; border-radius: 10px; padding: 5px; background: var(--card-soft); }}
+    .score-label {{ display: block; color: var(--muted); font-size: 10px; }}
+    .dossier-stack {{ display: grid; gap: 10px; }}
+    details {{ background: var(--card-soft); border: 1px solid var(--border); border-radius: 14px; padding: 10px; }}
+    summary {{ cursor: pointer; font-weight: 700; }}
+    .dossier-panel section {{ border-top: 1px solid #f7e3d7; padding-top: 10px; margin-top: 10px; }}
+    .links {{ display: flex; gap: 12px; flex-wrap: wrap; }}
+    .warning, .missing-link {{ color: var(--warning); font-weight: 700; }}
+    .empty-state {{ background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 24px; }}
+    @media (max-width: 980px) {{
+      .layout {{ grid-template-columns: 1fr; }}
+      header {{ flex-direction: column; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div>
+        <h1>Grant Radar</h1>
+        <p class="subtitle">Static dashboard · <span class="theme-name">Terracotta Calm</span></p>
+        <p class="subtitle">Generated {html_text(snapshot.generated_at)} · env {html_text(snapshot.env)} · database {html_text(snapshot.database_path)}</p>
+      </div>
+      <div>
+        <p><strong>{snapshot.dossier_count}</strong> dossiers · <strong>{snapshot.opportunity_count}</strong> opportunities</p>
+        <p class="subtitle">Profiles: {html_text(", ".join(snapshot.profile_ids) or "none")}</p>
+        <p class="subtitle">Scoring: {html_text(", ".join(snapshot.scoring_engine_versions) or "none")}</p>
+      </div>
+    </header>
+    <section class="summary" aria-label="Bucket Summary">
+      <div><strong>Bucket Summary</strong> {render_count_chips(snapshot)}</div>
+      <div class="subtitle">Raw fetched {html_text(snapshot.raw_fetched_at_min or "n/a")} to {html_text(snapshot.raw_fetched_at_max or "n/a")}</div>
+    </section>
+    {empty_state}
+    <div class="controls" aria-label="Dashboard controls">
+      <label>Sort
+        <select id="sortBy" onchange="sortDashboard()">
+          {sort_options}
+        </select>
+      </label>
+      <label>Track
+        <select id="trackFilter" onchange="filterDashboard()">
+          <option value="all">all</option>
+          <option value="academic">academic</option>
+          <option value="startup">startup</option>
+        </select>
+      </label>
+      <label>Bucket
+        <select id="bucketFilter" onchange="filterDashboard()">
+          <option value="all">all</option>
+          {bucket_options}
+        </select>
+      </label>
+      <label>Agency
+        <select id="agencyFilter" onchange="filterDashboard()">
+          <option value="all">all</option>
+          {agency_options}
+        </select>
+      </label>
+    </div>
+    <main class="layout">
+      <section class="card" aria-label="Opportunity list">
+        <table id="dashboardTable">
+          <thead>
+            <tr>
+              <th>Bucket</th>
+              <th>Opportunity</th>
+              <th>total_score</th>
+              <th>Module Scores</th>
+              <th>Caveat</th>
+              <th>confidence_score</th>
+              <th>Official</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody>{rows}</tbody>
+        </table>
+      </section>
+      <aside class="dossier-stack" aria-label="Dossier details">{details}</aside>
+    </main>
+  </div>
+  <script>
+    function scoreFromRow(row, key) {{
+      if (key === 'total_score') {{
+        return Number(row.children[2].textContent) || 0;
+      }}
+      const label = Array.from(row.querySelectorAll('.score-pill')).find(function(node) {{
+        return node.textContent.indexOf(key) !== -1;
+      }});
+      if (!label) return 0;
+      return Number(label.querySelector('strong').textContent) || 0;
+    }}
+    function sortDashboard() {{
+      const key = document.getElementById('sortBy').value;
+      const tbody = document.querySelector('#dashboardTable tbody');
+      const rows = Array.from(tbody.querySelectorAll('tr'));
+      rows.sort(function(a, b) {{ return scoreFromRow(b, key) - scoreFromRow(a, key); }});
+      rows.forEach(function(row) {{ tbody.appendChild(row); }});
+    }}
+    function filterDashboard() {{
+      const track = document.getElementById('trackFilter').value;
+      const bucket = document.getElementById('bucketFilter').value;
+      const agency = document.getElementById('agencyFilter').value;
+      document.querySelectorAll('#dashboardTable tbody tr').forEach(function(row) {{
+        const visible =
+          (track === 'all' || row.dataset.track === track) &&
+          (bucket === 'all' || row.dataset.bucket === bucket) &&
+          (agency === 'all' || row.dataset.agency === agency);
+        row.style.display = visible ? '' : 'none';
+      }});
+    }}
+  </script>
+</body>
+</html>"""

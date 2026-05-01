@@ -8,6 +8,7 @@ from grant_radar.dashboard import (
     DASHBOARD_SORT_COLUMNS,
     DashboardDataError,
     load_dashboard_snapshot,
+    render_dashboard_html,
 )
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
@@ -189,3 +190,91 @@ class DashboardReadModelTests(unittest.TestCase):
                 load_dashboard_snapshot(paths)
 
         self.assertFalse(paths.database_path.exists())
+
+
+class DashboardRendererTests(unittest.TestCase):
+    def test_render_html_contains_counts_scores_links_and_dossier_content(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+            snapshot = load_dashboard_snapshot(
+                paths,
+                generated_at="2026-05-01T12:00:00Z",
+            )
+
+        html = render_dashboard_html(snapshot)
+
+        self.assertIn("Grant Radar", html)
+        self.assertIn("Terracotta Calm", html)
+        self.assertIn("Bucket Summary", html)
+        self.assertIn("Watch", html)
+        self.assertIn("total_score", html)
+        self.assertIn("scientific_fit_score", html)
+        self.assertIn("historical_precedent_score", html)
+        self.assertIn("eligibility_mechanism_score", html)
+        self.assertIn("strategic_value_score", html)
+        self.assertIn("deadline_effort_score", html)
+        self.assertIn("risk_penalty", html)
+        self.assertIn("confidence_score", html)
+        self.assertIn("https://www.grants.gov/search-results-detail/opp-1", html)
+        self.assertIn(".grant-radar/test/raw/grants_gov/aa/file.json", html)
+        self.assertIn("https://reporter.nih.gov/search/12345", html)
+        self.assertIn("deer-wiki/topics/cns-delivery.md", html)
+        self.assertIn("Watch: confirm eligibility and monitor deadline.", html)
+        self.assertIn("function sortDashboard", html)
+        self.assertIn("function filterDashboard", html)
+
+    def test_render_html_escapes_database_text_and_does_not_inline_raw_html(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(
+                paths,
+                opportunity=live_opportunity(
+                    title="<script>alert('bad')</script> Nanomedicine",
+                    source_record_id="opp-xss",
+                    parsed_fields_hash="e" * 64,
+                ),
+                raw=raw_record(source_record_id="opp-xss"),
+                dossier_overrides={
+                    "why_fit_summary": "<b>not trusted</b>",
+                    "why_not_summary": "<img src=x onerror=alert(1)>",
+                },
+            )
+            snapshot = load_dashboard_snapshot(paths)
+
+        html = render_dashboard_html(snapshot)
+
+        self.assertIn("&lt;script&gt;alert(&#x27;bad&#x27;)&lt;/script&gt;", html)
+        self.assertIn("&lt;b&gt;not trusted&lt;/b&gt;", html)
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", html)
+        self.assertNotIn("<script>alert('bad')</script>", html)
+        self.assertNotIn("<b>not trusted</b>", html)
+        self.assertNotIn("<img src=x onerror=alert(1)>", html)
+
+    def test_render_html_does_not_link_non_http_external_urls(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(
+                paths,
+                dossier_overrides={
+                    "precedent_award_links_json": ("javascript:alert(1)",),
+                },
+            )
+            snapshot = load_dashboard_snapshot(paths)
+
+        html = render_dashboard_html(snapshot)
+
+        self.assertNotIn('href="javascript:alert(1)"', html)
+        self.assertIn("Untrusted link", html)
+        self.assertIn("javascript:alert(1)", html)
+
+    def test_render_html_empty_state_mentions_scoring_and_profile_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = empty_initialized_paths(tmpdir)
+            snapshot = load_dashboard_snapshot(paths)
+
+        html = render_dashboard_html(snapshot)
+
+        self.assertIn("No scored dossiers found", html)
+        self.assertIn("match-dossiers score", html)
+        self.assertIn("profile import", html)
