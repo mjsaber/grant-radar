@@ -3,6 +3,11 @@ import sys
 from pathlib import Path
 
 from grant_radar.config import AppPaths
+from grant_radar.dashboard import (
+    DASHBOARD_SORT_COLUMNS,
+    DashboardDataError,
+    export_dashboard,
+)
 from grant_radar.db import initialize_database
 from grant_radar.eligibility_seed import seed_default_eligibility_rules
 from grant_radar.funding_paths import run_funding_path_mine
@@ -98,6 +103,31 @@ def build_parser() -> argparse.ArgumentParser:
     )
     match_score.add_argument("--generated-at", default=None)
     match_score.add_argument("--limit", type=int, default=None)
+
+    dashboard = subparsers.add_parser("dashboard")
+    dashboard_subparsers = dashboard.add_subparsers(
+        dest="dashboard_command", required=True
+    )
+
+    dashboard_export = dashboard_subparsers.add_parser("export")
+    dashboard_export.add_argument("--repo-root", required=True)
+    dashboard_export.add_argument("--env", choices=("test", "prod"), default="test")
+    dashboard_export.add_argument("--output", default=None)
+    dashboard_export.add_argument(
+        "--sort-by",
+        choices=tuple(sorted(DASHBOARD_SORT_COLUMNS)),
+        default="total_score",
+    )
+    dashboard_export.add_argument(
+        "--bucket",
+        choices=("Apply now", "Watch", "Ignore"),
+        default=None,
+    )
+    dashboard_export.add_argument(
+        "--track",
+        choices=("academic", "startup", "all"),
+        default="all",
+    )
 
     live_opportunities = subparsers.add_parser("live-opportunities")
     live_subparsers = live_opportunities.add_subparsers(
@@ -326,6 +356,34 @@ def main(argv: list[str] | None = None) -> int:
                 f"apply_now={summary.apply_now} "
                 f"watch={summary.watch} "
                 f"ignore={summary.ignore}"
+            )
+            return 0
+
+    if args.command == "dashboard":
+        if args.env == "prod":
+            print(
+                "production dashboard exports are disabled during test phase",
+                file=sys.stderr,
+            )
+            return 1
+        paths = AppPaths.from_repo_root(Path(args.repo_root), env=args.env)
+
+        if args.dashboard_command == "export":
+            try:
+                summary = export_dashboard(
+                    paths,
+                    output_path=Path(args.output) if args.output else None,
+                    sort_by=args.sort_by,
+                    bucket=args.bucket,
+                    track=args.track,
+                )
+            except (ValueError, FileNotFoundError, DashboardDataError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
+            print(
+                f"Dashboard export: dossiers={summary.dossiers} "
+                f"opportunities={summary.opportunities} "
+                f"output={summary.output_path}"
             )
             return 0
 

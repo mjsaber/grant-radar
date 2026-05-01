@@ -7,6 +7,29 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from grant_radar.config import AppPaths
+from grant_radar.db import initialize_database
+from grant_radar.eligibility_seed import seed_default_eligibility_rules
+from grant_radar.profiles import profile_from_dict
+from grant_radar.repositories import MatchDossierRepository, ResearchProfileRepository
+from grant_radar.score_weights_seed import seed_default_score_weights
+from tests.test_match_score import (
+    VALID_PROFILE,
+    insert_live_opportunity,
+    match_dossier,
+)
+
+
+def create_dashboard_cli_fixture(tmpdir):
+    paths = AppPaths.from_repo_root(Path(tmpdir))
+    initialize_database(paths)
+    seed_default_score_weights(paths)
+    seed_default_eligibility_rules(paths)
+    ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+    opportunity_id, _opportunity, _raw = insert_live_opportunity(paths)
+    MatchDossierRepository(paths).upsert(match_dossier(opportunity_id))
+    return paths
+
 
 class CliTests(unittest.TestCase):
     def test_init_storage_command_creates_test_database_by_default(self):
@@ -752,3 +775,132 @@ class CliTests(unittest.TestCase):
         self.assertIn("Match dossiers score", result.stdout)
         self.assertIn("opportunities=0", result.stdout)
         self.assertIn("dossiers=0", result.stdout)
+
+    def test_dashboard_export_rejects_prod_environment_before_db_access(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "dashboard",
+                    "export",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "prod",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("production dashboard exports are disabled", result.stderr)
+        self.assertFalse(
+            (Path(tmpdir) / ".grant-radar" / "prod" / "grant-radar.sqlite3").exists()
+        )
+
+    def test_dashboard_export_default_path_writes_html(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            create_dashboard_cli_fixture(tmpdir)
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "dashboard",
+                    "export",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+            output_path = (
+                Path(tmpdir)
+                / ".grant-radar"
+                / "test"
+                / "dashboard"
+                / "grant-radar-dashboard.html"
+            )
+            output_exists = output_path.exists()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dashboard export", result.stdout)
+        self.assertIn("dossiers=1", result.stdout)
+        self.assertIn(str(output_path), result.stdout)
+        self.assertTrue(output_exists)
+
+    def test_dashboard_export_explicit_output_path_writes_html(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            create_dashboard_cli_fixture(tmpdir)
+            output_path = Path(tmpdir) / "dashboard.html"
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "dashboard",
+                    "export",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                    "--output",
+                    str(output_path),
+                    "--sort-by",
+                    "scientific_fit_score",
+                    "--bucket",
+                    "Watch",
+                    "--track",
+                    "academic",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+            output_exists = output_path.exists()
+            output_html = (
+                output_path.read_text(encoding="utf-8") if output_exists else ""
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Dashboard export", result.stdout)
+        self.assertTrue(output_exists)
+        self.assertIn("scientific_fit_score", output_html)
+
+    def test_dashboard_export_missing_database_does_not_create_database(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "grant_radar.cli",
+                    "dashboard",
+                    "export",
+                    "--repo-root",
+                    tmpdir,
+                    "--env",
+                    "test",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": "src"},
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Run init-storage", result.stderr)
+        self.assertFalse(
+            (Path(tmpdir) / ".grant-radar" / "test" / "grant-radar.sqlite3").exists()
+        )
