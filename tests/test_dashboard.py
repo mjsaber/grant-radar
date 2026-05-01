@@ -7,6 +7,8 @@ from grant_radar.config import AppPaths
 from grant_radar.dashboard import (
     DASHBOARD_SORT_COLUMNS,
     DashboardDataError,
+    dashboard_default_output_path,
+    export_dashboard,
     load_dashboard_snapshot,
     render_dashboard_html,
 )
@@ -278,3 +280,70 @@ class DashboardRendererTests(unittest.TestCase):
         self.assertIn("No scored dossiers found", html)
         self.assertIn("match-dossiers score", html)
         self.assertIn("profile import", html)
+
+
+class DashboardExportTests(unittest.TestCase):
+    def test_default_output_path_uses_runtime_dashboard_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+
+            output = dashboard_default_output_path(paths)
+
+        self.assertEqual(
+            output,
+            Path(tmpdir) / ".grant-radar" / "test" / "dashboard" / "grant-radar-dashboard.html",
+        )
+
+    def test_export_dashboard_writes_default_output_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+
+            summary = export_dashboard(
+                paths,
+                generated_at="2026-05-01T12:00:00Z",
+            )
+
+            self.assertEqual(summary.dossiers, 1)
+            self.assertEqual(summary.opportunities, 1)
+            self.assertEqual(summary.output_path, dashboard_default_output_path(paths))
+            self.assertTrue(summary.output_path.exists())
+            self.assertIn("Grant Radar", summary.output_path.read_text(encoding="utf-8"))
+
+    def test_export_dashboard_writes_explicit_output_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+            output_path = Path(tmpdir) / "exports" / "dashboard.html"
+
+            summary = export_dashboard(
+                paths,
+                output_path=output_path,
+                generated_at="2026-05-01T12:00:00Z",
+            )
+
+            self.assertEqual(summary.output_path, output_path)
+            self.assertTrue(output_path.exists())
+            self.assertIn("NIH protein delivery", output_path.read_text(encoding="utf-8"))
+
+    def test_export_dashboard_succeeds_for_empty_initialized_database(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = empty_initialized_paths(tmpdir)
+
+            summary = export_dashboard(
+                paths,
+                generated_at="2026-05-01T12:00:00Z",
+            )
+
+            self.assertEqual(summary.dossiers, 0)
+            self.assertTrue(summary.output_path.exists())
+            self.assertIn("No scored dossiers found", summary.output_path.read_text(encoding="utf-8"))
+
+    def test_export_dashboard_missing_database_does_not_create_database(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+
+            with self.assertRaisesRegex(FileNotFoundError, "Run init-storage"):
+                export_dashboard(paths)
+
+        self.assertFalse(paths.database_path.exists())

@@ -703,3 +703,41 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
   </script>
 </body>
 </html>"""
+
+
+@dataclass(frozen=True)
+class DashboardExportSummary:
+    dossiers: int
+    opportunities: int
+    output_path: Path
+
+
+def dashboard_default_output_path(paths: AppPaths) -> Path:
+    return paths.state_dir / "dashboard" / "grant-radar-dashboard.html"
+
+
+def export_dashboard(
+    paths: AppPaths,
+    *,
+    output_path: Path | None = None,
+    sort_by: str = "total_score",
+    bucket: str | None = None,
+    track: str = "all",
+    generated_at: str | None = None,
+) -> DashboardExportSummary:
+    snapshot = load_dashboard_snapshot(
+        paths,
+        sort_by=sort_by,
+        bucket=bucket,
+        track=track,
+        generated_at=generated_at,
+    )
+    html = render_dashboard_html(snapshot)
+    destination = output_path or dashboard_default_output_path(paths)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(html, encoding="utf-8")
+    return DashboardExportSummary(
+        dossiers=snapshot.dossier_count,
+        opportunities=snapshot.opportunity_count,
+        output_path=destination,
+    )
