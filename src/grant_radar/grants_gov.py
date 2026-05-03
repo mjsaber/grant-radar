@@ -2,7 +2,9 @@ import dataclasses
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import hashlib
+import html
 import json
+import re
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -15,6 +17,7 @@ from grant_radar.repositories import LiveOpportunityRepository, RawRecordReposit
 
 
 GRANTS_GOV_SEARCH_URL = "https://api.grants.gov/v1/api/search2"
+GRANTS_GOV_FETCH_OPPORTUNITY_URL = "https://api.grants.gov/v1/api/fetchOpportunity"
 GRANTS_GOV_PARSER_VERSION = "grants-gov:v1"
 
 
@@ -81,6 +84,19 @@ class GrantsGovClient:
         with urlopen(request, timeout=self.timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def fetch_opportunity(self, opportunity_id: str | int) -> dict[str, Any]:
+        request = Request(
+            GRANTS_GOV_FETCH_OPPORTUNITY_URL,
+            data=stable_json({"opportunityId": int(opportunity_id)}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": self.user_agent,
+            },
+            method="POST",
+        )
+        with urlopen(request, timeout=self.timeout_seconds) as response:
+            return json.loads(response.read().decode("utf-8"))
+
 
 def utc_now_timestamp() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -104,6 +120,59 @@ def parse_mmddyyyy(value: str | None) -> str | None:
         return datetime.strptime(value, "%m/%d/%Y").date().isoformat()
     except ValueError:
         return None
+
+
+def strip_html_text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"<[^>]+>", " ", value)
+    text = html.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text or None
+
+
+def first_string(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def parse_grants_gov_date(value: Any) -> str | None:
+    text = strip_html_text(value)
+    if not text:
+        return None
+    parsed = parse_mmddyyyy(text)
+    if parsed:
+        return parsed
+    if re.match(r"^\d{4}-\d{2}-\d{2}", text):
+        return text[:10]
+    without_timezone = re.sub(r"\s+[A-Z]{2,5}$", "", text)
+    for date_format in (
+        "%b %d, %Y %I:%M:%S %p",
+        "%B %d, %Y %I:%M:%S %p",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ):
+        try:
+            return datetime.strptime(without_timezone, date_format).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def applicant_type_descriptions(items: Any) -> tuple[str, ...]:
+    if not isinstance(items, list):
+        return ()
+    descriptions = []
+    for item in items:
+        if isinstance(item, dict):
+            description = first_string(item.get("description"), item.get("name"), item.get("id"))
+        else:
+            description = first_string(item)
+        if description and description not in descriptions:
+            descriptions.append(description)
+    return tuple(descriptions)
 
 
 def normalize_grants_gov_agency(value: str | None, agency_code: str | None) -> str | None:
@@ -155,6 +224,112 @@ class GrantsGovParser:
             parser_version=GRANTS_GOV_PARSER_VERSION,
             parse_status="partial",
             parse_notes="summary search result lacks full synopsis and eligibility text",
+        )
+
+    def parse_detail(
+        self,
+        detail: dict[str, Any],
+        raw_record_id: int,
+        fallback_hit: dict[str, Any] | None = None,
+    ) -> LiveOpportunity:
+        fallback_hit = fallback_hit or {}
+        data = detail.get("data") if isinstance(detail.get("data"), dict) else detail
+        if not isinstance(data, dict):
+            raise ValueError("Grants.gov detail missing data object")
+
+        source_record_id = str(
+            data.get("id") or fallback_hit.get("id") or ""
+        ).strip()
+        title = first_string(data.get("opportunityTitle"), fallback_hit.get("title"))
+        if not source_record_id:
+            raise ValueError("Grants.gov detail missing id")
+        if not title:
+            raise ValueError("Grants.gov detail missing title")
+
+        synopsis = data.get("synopsis") if isinstance(data.get("synopsis"), dict) else None
+        forecast = data.get("forecast") if isinstance(data.get("forecast"), dict) else None
+        section = synopsis or forecast or {}
+        agency_details = (
+            section.get("agencyDetails")
+            if isinstance(section.get("agencyDetails"), dict)
+            else data.get("agencyDetails")
+            if isinstance(data.get("agencyDetails"), dict)
+            else {}
+        )
+        agency_name = first_string(
+            section.get("agencyName"),
+            agency_details.get("agencyName"),
+            fallback_hit.get("agency"),
+        )
+        agency_code = first_string(
+            section.get("agencyCode"),
+            agency_details.get("agencyCode"),
+            fallback_hit.get("agencyCode"),
+        )
+        synopsis_text = strip_html_text(
+            first_string(section.get("synopsisDesc"), section.get("forecastDesc"))
+        )
+        eligibility_text = strip_html_text(
+            first_string(
+                section.get("applicantEligibilityDesc"),
+                section.get("eligibilityDesc"),
+                section.get("additionalInformationOnEligibility"),
+            )
+        )
+        applicant_types = applicant_type_descriptions(section.get("applicantTypes"))
+        mechanism = first_string(data.get("opportunityNumber"), fallback_hit.get("number"))
+        posted_date = parse_grants_gov_date(
+            first_string(
+                section.get("postingDate"),
+                section.get("postingDateStr"),
+                fallback_hit.get("openDate"),
+            )
+        )
+        close_date = parse_grants_gov_date(
+            first_string(
+                section.get("responseDate"),
+                section.get("responseDateStr"),
+                section.get("closeDate"),
+                section.get("estApplicationResponseDate"),
+                section.get("estApplicationResponseDateStr"),
+                fallback_hit.get("closeDate"),
+            )
+        )
+        status = first_string(fallback_hit.get("oppStatus"), data.get("docType"), "unknown")
+        parse_status = "parsed" if synopsis_text or eligibility_text or applicant_types else "partial"
+        parse_notes = None if parse_status == "parsed" else "detail response lacks full synopsis and eligibility text"
+        parsed_payload = {
+            "source_record_id": source_record_id,
+            "number": mechanism,
+            "title": title,
+            "agency": agency_name,
+            "agencyCode": agency_code,
+            "posted_date": posted_date,
+            "close_date": close_date,
+            "status": status,
+            "synopsis": synopsis_text,
+            "eligibility_text": eligibility_text,
+            "applicant_types": applicant_types,
+        }
+        digest = hashlib.sha256(stable_json(parsed_payload).encode("utf-8")).hexdigest()
+        return LiveOpportunity(
+            raw_record_id=raw_record_id,
+            source_system="grants_gov",
+            source_record_id=source_record_id,
+            official_url=grants_gov_detail_url(source_record_id),
+            title=title,
+            synopsis=synopsis_text,
+            agency=normalize_grants_gov_agency(agency_name, agency_code),
+            mechanism=mechanism,
+            applicant_types_json=applicant_types,
+            eligibility_text=eligibility_text,
+            posted_date=posted_date,
+            close_date=close_date,
+            status=status,
+            parsed_fields_hash=digest,
+            parser_version=GRANTS_GOV_PARSER_VERSION,
+            parse_status=parse_status,
+            parse_notes=parse_notes,
         )
 
 
@@ -213,7 +388,23 @@ def run_grants_gov_source(
                     source_record_id = (
                         "unknown:" + hashlib.sha256(stable_json(hit).encode("utf-8")).hexdigest()[:16]
                     )
-                item_bytes = stable_json(hit).encode("utf-8")
+                raw_payload_value = hit
+                detail_error = None
+                try:
+                    if not source_record_id.isdigit():
+                        raise ValueError("Grants.gov hit id is not numeric")
+                    raw_payload_value = active_client.fetch_opportunity(source_record_id)
+                    parsed = parser.parse_detail(
+                        raw_payload_value,
+                        raw_record_id=0,
+                        fallback_hit=hit,
+                    )
+                except Exception as error:
+                    detail_error = error
+                    raw_payload_value = hit
+                    parsed = None
+
+                item_bytes = stable_json(raw_payload_value).encode("utf-8")
                 raw_payload = write_raw_payload(
                     paths,
                     "grants_gov",
@@ -222,7 +413,15 @@ def run_grants_gov_source(
                     "application/json",
                 )
                 try:
-                    parsed = parser.parse_hit(hit, raw_record_id=0)
+                    if parsed is None:
+                        parsed = parser.parse_hit(hit, raw_record_id=0)
+                        if detail_error is not None:
+                            parsed = dataclasses.replace(
+                                parsed,
+                                parse_notes=(
+                                    f"{parsed.parse_notes}; detail fetch failed: {detail_error}"
+                                ),
+                            )
                     raw_record = RawRecord(
                         source_system="grants_gov",
                         source_record_id=parsed.source_record_id,
