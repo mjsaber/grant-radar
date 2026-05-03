@@ -490,6 +490,18 @@ def recommended_next_action(bucket: str) -> str:
     return "Ignore: no action unless manual review marks this relevant."
 
 
+def fit_summary(scientific_score: float, matched_paths: tuple[FundingPath, ...]) -> str:
+    has_scientific_fit = scientific_score > 0
+    has_historical_precedent = bool(matched_paths)
+    if has_scientific_fit and has_historical_precedent:
+        return "Matches profile terms and historical precedent."
+    if has_scientific_fit:
+        return "Matches profile terms; historical precedent is weak or missing."
+    if has_historical_precedent:
+        return "Historical precedent matched, but no direct profile-term match."
+    return "No direct profile-term match; historical precedent is weak or missing."
+
+
 def build_match_dossier(
     *,
     opportunity_id: int,
@@ -540,11 +552,7 @@ def build_match_dossier(
         deer_sources = tuple(sorted(set((*deer_sources, *profile.eligibility_refs))))
     if not deer_sources:
         deer_sources = tuple(profile.source_refs)
-    why_fit = (
-        "Matches profile terms and historical precedent."
-        if matched_paths
-        else "Matches profile terms; historical precedent is weak or missing."
-    )
+    why_fit = fit_summary(breakdown.scientific_fit_score, matched_paths)
     why_not = "; ".join((*eligibility.caveats, *negative_matches)) or (
         "No deterministic blocker found."
     )

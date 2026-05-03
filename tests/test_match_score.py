@@ -420,6 +420,34 @@ class MatchDossierBuilderTests(unittest.TestCase):
         )
         self.assertEqual(dossier.matched_funding_paths_json[0]["path_id"], "fp_cns")
 
+    def test_build_match_dossier_does_not_claim_profile_match_when_fit_is_zero(self):
+        profile = profile_from_dict(VALID_PROFILE)
+        opportunity = live_opportunity(
+            title="Interfacial engineering",
+            synopsis=None,
+            agency="NIH",
+            mechanism="R01",
+        )
+
+        dossier = build_match_dossier(
+            opportunity_id=1,
+            opportunity=opportunity,
+            raw_record=raw_record(),
+            profile=profile,
+            funding_paths=[funding_path()],
+            eligibility_rules=[],
+            weights=DEFAULT_SCORE_WEIGHTS,
+            track="academic",
+            generated_at="2026-04-28T12:00:00Z",
+        )
+
+        self.assertEqual(dossier.scientific_fit_score, 0.0)
+        self.assertGreater(dossier.historical_precedent_score, 0.0)
+        self.assertEqual(
+            dossier.why_fit_summary,
+            "Historical precedent matched, but no direct profile-term match.",
+        )
+
     def test_build_match_dossier_blocks_nsf_career_from_apply_now(self):
         profile = profile_from_dict(VALID_PROFILE)
         opportunity = live_opportunity(
