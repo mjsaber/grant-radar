@@ -750,6 +750,55 @@ class LiveOpportunityRepository:
             ).fetchone()
         return int(row[0])
 
+    def mark_unobserved_current_stale_by_retrieval_scope(
+        self,
+        source_system: str,
+        retrieval_scope: dict[str, object],
+        observed_source_record_ids: set[str],
+    ) -> int:
+        if not retrieval_scope:
+            return 0
+        observed = {str(source_record_id) for source_record_id in observed_source_record_ids}
+        with connect(self.paths) as connection:
+            rows = connection.execute(
+                """
+                select lo.id, lo.source_record_id, rr.retrieval_query
+                from live_opportunities lo
+                join raw_records rr on rr.id = lo.raw_record_id
+                where lo.source_system = ?
+                  and lo.is_current = 1
+                """,
+                (source_system,),
+            ).fetchall()
+            stale_ids = []
+            for row in rows:
+                source_record_id = str(row[1])
+                if source_record_id in observed:
+                    continue
+                try:
+                    retrieval_query = json.loads(row[2])
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(retrieval_query, dict):
+                    continue
+                if all(
+                    retrieval_query.get(key) == value
+                    for key, value in retrieval_scope.items()
+                ):
+                    stale_ids.append(int(row[0]))
+
+            for stale_id in stale_ids:
+                connection.execute(
+                    """
+                    update live_opportunities
+                    set is_current = 0,
+                        superseded_at = current_timestamp
+                    where id = ?
+                    """,
+                    (stale_id,),
+                )
+        return len(stale_ids)
+
 
 MATCH_DOSSIER_SORT_COLUMNS = {
     "total_score",

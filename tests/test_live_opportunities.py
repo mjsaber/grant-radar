@@ -36,6 +36,20 @@ def sample_raw_record() -> RawRecord:
     )
 
 
+def sample_raw_record_for(
+    source_record_id: str,
+    retrieval_query: str,
+    content_hash_character: str,
+) -> RawRecord:
+    return dataclasses.replace(
+        sample_raw_record(),
+        source_record_id=source_record_id,
+        retrieval_query=retrieval_query,
+        raw_payload_path=f"raw/grants_gov/{content_hash_character * 2}/item.json",
+        content_sha256=content_hash_character * 64,
+    )
+
+
 def sample_opportunity(raw_record_id: int) -> LiveOpportunity:
     return LiveOpportunity(
         raw_record_id=raw_record_id,
@@ -114,6 +128,48 @@ class LiveOpportunityStorageTests(unittest.TestCase):
         self.assertEqual(repository.count_current("grants_gov", "123456"), 1)
         self.assertEqual(repository.count_all("grants_gov", "123456"), 2)
         self.assertEqual(loaded[0].title, "Changed title")
+
+    def test_live_opportunity_repository_marks_unobserved_query_scope_stale(self):
+        repository = LiveOpportunityRepository(self.paths)
+        raw_repository = RawRecordRepository(self.paths)
+        same_scope_raw_id = raw_repository.upsert(
+            sample_raw_record_for(
+                "same-scope-old",
+                '{"keyword":"nanomedicine","oppStatuses":"forecasted|posted","rows":1,"startRecordNum":0}',
+                "c",
+            )
+        )
+        other_scope_raw_id = raw_repository.upsert(
+            sample_raw_record_for(
+                "other-scope-old",
+                '{"keyword":"muscle regeneration","oppStatuses":"forecasted|posted","rows":1,"startRecordNum":0}',
+                "d",
+            )
+        )
+        repository.upsert(
+            dataclasses.replace(
+                sample_opportunity(same_scope_raw_id),
+                source_record_id="same-scope-old",
+                parsed_fields_hash="c" * 64,
+            )
+        )
+        repository.upsert(
+            dataclasses.replace(
+                sample_opportunity(other_scope_raw_id),
+                source_record_id="other-scope-old",
+                parsed_fields_hash="d" * 64,
+            )
+        )
+
+        stale_count = repository.mark_unobserved_current_stale_by_retrieval_scope(
+            "grants_gov",
+            {"keyword": "nanomedicine", "oppStatuses": "forecasted|posted"},
+            {"same-scope-new"},
+        )
+
+        self.assertEqual(stale_count, 1)
+        self.assertEqual(repository.count_current("grants_gov", "same-scope-old"), 0)
+        self.assertEqual(repository.count_current("grants_gov", "other-scope-old"), 1)
 
     def test_group_repository_creates_group_and_alias(self):
         opportunity_repository = LiveOpportunityRepository(self.paths)
