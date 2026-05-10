@@ -113,6 +113,14 @@ def grants_gov_detail_url(record_id: str) -> str:
     return f"https://www.grants.gov/search-results-detail/{record_id}"
 
 
+def grants_gov_retrieval_scope(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: payload[key]
+        for key in ("keyword", "oppStatuses")
+        if key in payload
+    }
+
+
 def parse_mmddyyyy(value: str | None) -> str | None:
     if not value:
         return None
@@ -339,6 +347,31 @@ def hits_from_response(response: dict[str, Any]) -> list[dict[str, Any]]:
     return [hit for hit in hits if isinstance(hit, dict)]
 
 
+def is_successful_response(response: dict[str, Any]) -> bool:
+    if "errorcode" not in response:
+        return True
+    code = response.get("errorcode")
+    if isinstance(code, bool):
+        return False
+    if isinstance(code, int):
+        return code == 0
+    if isinstance(code, str) and code.isdigit():
+        return int(code) == 0
+    return False
+
+
+def hit_count_from_response(response: dict[str, Any]) -> int | None:
+    data = response.get("data") if isinstance(response.get("data"), dict) else {}
+    raw = data.get("hitCount") if "hitCount" in data else response.get("hitCount")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
+    return None
+
+
 def run_grants_gov_source(
     paths: AppPaths,
     *,
@@ -372,14 +405,30 @@ def run_grants_gov_source(
     opportunities_partial = 0
     groups_assigned = 0
     errors: list[str] = []
+    observed_source_record_ids: set[str] = set()
+    retrieval_scopes_by_key: dict[str, dict[str, Any]] = {}
+    exhausted_scope_keys: set[str] = set()
 
     for planned_query in planned_queries:
+        retrieval_scope = grants_gov_retrieval_scope(planned_query.payload)
+        retrieval_scope_key = stable_json(retrieval_scope)
+        retrieval_scopes_by_key.setdefault(retrieval_scope_key, retrieval_scope)
+        pagination_complete = False
+        hit_count = None
+        observed_for_query = 0
         for page_index in range(max_pages):
             paged_query = builder.page_for(planned_query, page_index * page_size)
             response = active_client.search(paged_query.payload)
+            if not is_successful_response(response):
+                break
+            if hit_count is None:
+                hit_count = hit_count_from_response(response)
             hits = hits_from_response(response)
             if not hits:
+                if hit_count is None or observed_for_query >= hit_count:
+                    pagination_complete = True
                 break
+            observed_for_query += len(hits)
 
             for hit in hits:
                 items_seen += 1
@@ -438,6 +487,7 @@ def run_grants_gov_source(
                     raw_record_ids_written.add(raw_record_id)
                     opportunity = dataclasses.replace(parsed, raw_record_id=raw_record_id)
                     opportunity_id = opportunity_repository.upsert(opportunity)
+                    observed_source_record_ids.add(opportunity.source_record_id)
                     assign_group_for_opportunity(paths, opportunity_id, opportunity)
                     groups_assigned += 1
                     if opportunity.parse_status == "parsed":
@@ -459,7 +509,28 @@ def run_grants_gov_source(
                     )
                     raw_record_id = raw_repository.upsert(raw_record)
                     raw_record_ids_written.add(raw_record_id)
+                    observed_source_record_ids.add(source_record_id)
                     errors.append(f"{planned_query.query_family_name}: {error}")
+
+            if hit_count is not None:
+                if observed_for_query >= hit_count:
+                    pagination_complete = True
+                    break
+            elif len(hits) < page_size:
+                pagination_complete = True
+                break
+
+        if pagination_complete:
+            exhausted_scope_keys.add(retrieval_scope_key)
+
+    for retrieval_scope_key, retrieval_scope in retrieval_scopes_by_key.items():
+        if retrieval_scope_key not in exhausted_scope_keys:
+            continue
+        opportunity_repository.mark_unobserved_current_stale_by_retrieval_scope(
+            "grants_gov",
+            retrieval_scope,
+            observed_source_record_ids,
+        )
 
     return LiveFetchSummary(
         profile_id=profile.profile_id,

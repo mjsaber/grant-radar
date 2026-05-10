@@ -50,12 +50,30 @@ def sample_search_hit():
     }
 
 
+def sample_search_hit_with_id(record_id, title):
+    hit = sample_search_hit()
+    hit["id"] = record_id
+    hit["title"] = title
+    return hit
+
+
 def sample_response():
     return {
         "errorcode": 0,
         "msg": "success",
         "data": {
             "oppHits": [sample_search_hit()],
+            "hitCount": 1,
+        },
+    }
+
+
+def sample_response_with_hit(hit):
+    return {
+        "errorcode": 0,
+        "msg": "success",
+        "data": {
+            "oppHits": [hit],
             "hitCount": 1,
         },
     }
@@ -300,6 +318,465 @@ class GrantsGovTests(unittest.TestCase):
             self.assertIn("detail unavailable", opportunity.parse_notes)
             self.assertIn('"title"', raw_payload)
             self.assertNotIn("opportunityTitle", raw_payload)
+
+    def test_source_runner_marks_unobserved_same_query_records_stale(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id(
+                                "111111",
+                                "Old nanomedicine result",
+                            )
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [sample_response()],
+                    detail_responses=[sample_synopsis_detail_response()],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            repository = LiveOpportunityRepository(paths)
+            self.assertEqual(repository.count_current("grants_gov", "111111"), 0)
+            self.assertEqual(repository.count_current("grants_gov", "354058"), 1)
+
+    def test_source_runner_skips_stale_when_pagination_truncated(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id(
+                                "111111",
+                                "Old nanomedicine result",
+                            )
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+            truncated_response = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {
+                    "oppHits": [
+                        sample_search_hit_with_id("222222", "New page-1 result"),
+                    ],
+                    "hitCount": 5,
+                },
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [truncated_response],
+                    detail_responses=[RuntimeError("detail unavailable")],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            repository = LiveOpportunityRepository(paths)
+            self.assertEqual(repository.count_current("grants_gov", "111111"), 1)
+            self.assertEqual(repository.count_current("grants_gov", "222222"), 1)
+
+    def test_source_runner_skips_stale_when_response_is_empty_without_hit_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id(
+                                "111111",
+                                "Old nanomedicine result",
+                            )
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            error_response = {
+                "errorcode": 1,
+                "msg": "transient backend failure",
+                "data": {"oppHits": []},
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient([error_response]),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+    def test_source_runner_skips_stale_when_error_envelope_reports_zero_hit_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id(
+                                "111111",
+                                "Old nanomedicine result",
+                            )
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            error_with_zero_count = {
+                "errorcode": 1,
+                "msg": "service degraded",
+                "data": {"oppHits": [], "hitCount": 0},
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient([error_with_zero_count]),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+    def test_source_runner_marks_prior_partial_stale_when_detail_remaps_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            hit_id = "999000"
+            detail_id = "354058"
+            search_hit = sample_search_hit_with_id(hit_id, "Old partial under hit id")
+            partial_response = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {
+                    "oppHits": [search_hit],
+                    "hitCount": 1,
+                },
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [partial_response],
+                    detail_responses=[RuntimeError("detail unavailable")],
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", hit_id),
+                1,
+            )
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [partial_response],
+                    detail_responses=[sample_synopsis_detail_response()],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            repository = LiveOpportunityRepository(paths)
+            self.assertEqual(repository.count_current("grants_gov", hit_id), 0)
+            self.assertEqual(repository.count_current("grants_gov", detail_id), 1)
+
+    def test_source_runner_treats_parse_error_hit_as_observed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            valid_hit = sample_search_hit_with_id("777111", "Valid stored result")
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        {
+                            "errorcode": 0,
+                            "msg": "success",
+                            "data": {"oppHits": [valid_hit], "hitCount": 1},
+                        }
+                    ],
+                    detail_responses=[RuntimeError("detail unavailable")],
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "777111"),
+                1,
+            )
+
+            unparsable_hit = sample_search_hit_with_id("777111", "")
+            unparsable_hit.pop("title", None)
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        {
+                            "errorcode": 0,
+                            "msg": "success",
+                            "data": {"oppHits": [unparsable_hit], "hitCount": 1},
+                        }
+                    ],
+                    detail_responses=[RuntimeError("detail unavailable")],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "777111"),
+                1,
+            )
+
+    def test_source_runner_skips_stale_when_empty_page_advertises_more_hits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id("111111", "Old result")
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            misleading_empty = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {"oppHits": [], "hitCount": 5},
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient([misleading_empty]),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+    def test_source_runner_marks_stale_on_successful_empty_response_without_hit_count(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id("111111", "Old result")
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+            empty_success = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {"oppHits": []},
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient([empty_success]),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                0,
+            )
+
+    def test_source_runner_marks_observed_under_detail_resolved_id(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            hit_id = "999000"
+            detail_id = "354058"
+            search_hit = sample_search_hit_with_id(hit_id, "Hit-side identifier")
+            detail_response = sample_synopsis_detail_response()
+
+            response_with_mismatching_ids = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {
+                    "oppHits": [search_hit],
+                    "hitCount": 1,
+                },
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [response_with_mismatching_ids],
+                    detail_responses=[detail_response],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=1,
+                dry_run=False,
+            )
+
+            repository = LiveOpportunityRepository(paths)
+            self.assertEqual(repository.count_current("grants_gov", detail_id), 1)
+
+    def test_source_runner_skips_stale_when_short_page_advertises_more_hits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = AppPaths.from_repo_root(Path(tmpdir))
+            initialize_database(paths)
+            ResearchProfileRepository(paths).upsert(profile_from_dict(VALID_PROFILE))
+
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [
+                        sample_response_with_hit(
+                            sample_search_hit_with_id(
+                                "111111",
+                                "Old nanomedicine result",
+                            )
+                        )
+                    ]
+                ),
+                fetched_at="2026-04-27T12:00:00Z",
+                max_pages=1,
+                page_size=10,
+                dry_run=False,
+            )
+            self.assertEqual(
+                LiveOpportunityRepository(paths).count_current("grants_gov", "111111"),
+                1,
+            )
+
+            short_page_response = {
+                "errorcode": 0,
+                "msg": "success",
+                "data": {
+                    "oppHits": [
+                        sample_search_hit_with_id("222222", "Page-1 partial result"),
+                        sample_search_hit_with_id("333333", "Another partial result"),
+                    ],
+                    "hitCount": 7,
+                },
+            }
+            run_grants_gov_source(
+                paths,
+                client=FakeGrantsGovClient(
+                    [short_page_response],
+                    detail_responses=[
+                        RuntimeError("detail unavailable"),
+                        RuntimeError("detail unavailable"),
+                    ],
+                ),
+                fetched_at="2026-04-28T12:00:00Z",
+                max_pages=1,
+                page_size=10,
+                dry_run=False,
+            )
+
+            repository = LiveOpportunityRepository(paths)
+            self.assertEqual(repository.count_current("grants_gov", "111111"), 1)
+            self.assertEqual(repository.count_current("grants_gov", "222222"), 1)
 
     def test_source_runner_dry_run_makes_no_writes_or_client_requests(self):
         with tempfile.TemporaryDirectory() as tmpdir:
