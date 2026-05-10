@@ -9,6 +9,9 @@
 #   ./deploy.sh all        # sync + run
 #   ./deploy.sh pull       # rsync rendered dashboard back to local
 #   ./deploy.sh ssh        # open an interactive shell on remote at repo dir
+#   ./deploy.sh serve      # install + start systemd dashboard server on :2026
+#   ./deploy.sh restart    # restart dashboard service (after a fresh export)
+#   ./deploy.sh url        # print current Cloudflare quick tunnel public URL
 #
 # Env overrides:
 #   GRANT_RADAR_HOST       default: root@87.99.144.30
@@ -112,8 +115,31 @@ cmd_ssh() {
     ssh -t "$HOST" "cd ${REMOTE_DIR} && exec \$SHELL -l"
 }
 
+cmd_serve() {
+    local unit_local="${LOCAL_DIR}/scripts/grant-radar-dashboard.service"
+    if [[ ! -f "$unit_local" ]]; then
+        echo "[serve] missing $unit_local" >&2
+        return 1
+    fi
+    echo "[serve] install systemd unit"
+    scp "$unit_local" "${HOST}:/etc/systemd/system/grant-radar-dashboard.service"
+    remote "systemctl daemon-reload && systemctl enable --now grant-radar-dashboard"
+    remote "systemctl is-active grant-radar-dashboard"
+}
+
+cmd_restart() {
+    remote "systemctl restart grant-radar-dashboard && systemctl is-active grant-radar-dashboard"
+}
+
+cmd_url() {
+    local hostname
+    hostname="$(remote "curl -s http://127.0.0.1:20241/quicktunnel" \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["hostname"])')"
+    echo "https://${hostname}/grant-radar-dashboard.html"
+}
+
 usage() {
-    sed -n '2,17p' "${BASH_SOURCE[0]}"
+    sed -n '2,20p' "${BASH_SOURCE[0]}"
 }
 
 main() {
@@ -125,6 +151,9 @@ main() {
         all) cmd_sync; cmd_run ;;
         pull) cmd_pull ;;
         ssh) cmd_ssh ;;
+        serve) cmd_serve ;;
+        restart) cmd_restart ;;
+        url) cmd_url ;;
         help|-h|--help) usage ;;
         *) echo "unknown command: $1" >&2; usage; exit 2 ;;
     esac

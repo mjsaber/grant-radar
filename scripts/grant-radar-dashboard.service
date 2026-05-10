@@ -1,0 +1,13 @@
+[Unit]
+Description=Grant Radar dashboard static server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/grant-radar/.grant-radar/test/dashboard
+ExecStart=/usr/bin/python3 -m http.server 2026 --bind 127.0.0.1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
