@@ -509,6 +509,40 @@ class DashboardSortJsTests(unittest.TestCase):
         self.assertIn("initDashboardSort", html)
 
 
+class DashboardCssTests(unittest.TestCase):
+    def _html(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+            snapshot = load_dashboard_snapshot(paths, generated_at="2026-05-01T12:00:00Z")
+        return render_dashboard_html(snapshot)
+
+    def test_score_cells_use_tabular_numerals(self):
+        html = self._html()
+        self.assertIn(".score-cell", html)
+        self.assertIn("font-variant-numeric: tabular-nums", html)
+
+    def test_sort_button_has_hover_focus_visible_and_touch_action(self):
+        html = self._html()
+        self.assertIn(".sort-button:hover", html)
+        self.assertIn(".sort-button:focus-visible", html)
+        self.assertIn("touch-action: manipulation", html)
+
+    def test_opportunity_column_is_sticky(self):
+        html = self._html()
+        self.assertIn("position: sticky", html)
+        # Sticky applied to the opportunity th and td. We check the selectors are present.
+        self.assertIn(".opportunity-cell", html)
+
+    def test_opportunity_title_wraps_long_tokens(self):
+        html = self._html()
+        self.assertIn("overflow-wrap", html)
+
+    def test_sort_indicator_has_fixed_width(self):
+        html = self._html()
+        self.assertIn(".sort-indicator", html)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:

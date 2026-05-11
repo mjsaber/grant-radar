@@ -704,6 +704,56 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
       .layout {{ grid-template-columns: 1fr; }}
       header {{ flex-direction: column; }}
     }}
+    .table-scroll {{ overflow-x: auto; }}
+    .sortable-header {{ padding: 0; }}
+    .sort-button {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 14px 10px;
+      background: transparent;
+      border: 0;
+      color: inherit;
+      font: inherit;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      text-align: left;
+      cursor: pointer;
+      touch-action: manipulation;
+    }}
+    .sort-button:hover {{ background: rgba(254, 215, 170, 0.45); }}
+    .sort-button:focus {{ outline: none; }}
+    .sort-button:focus-visible {{
+      outline: 3px solid var(--accent-soft);
+      outline-offset: -3px;
+    }}
+    .sortable-header[aria-sort="descending"] .sort-label,
+    .sortable-header[aria-sort="ascending"] .sort-label {{ color: var(--accent); }}
+    .sort-indicator {{
+      display: inline-block;
+      width: 1em;
+      text-align: center;
+      color: var(--muted);
+      flex-shrink: 0;
+    }}
+    .sortable-header[aria-sort="descending"] .sort-indicator,
+    .sortable-header[aria-sort="ascending"] .sort-indicator {{ color: var(--accent); }}
+    .score-cell {{
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }}
+    .opportunity-cell {{
+      overflow-wrap: anywhere;
+      max-width: 320px;
+    }}
+    th[data-sort-key="opportunity"], td.opportunity-cell {{
+      position: sticky;
+      left: 0;
+      background: var(--card);
+      z-index: 1;
+    }}
   </style>
 </head>
 <body>
