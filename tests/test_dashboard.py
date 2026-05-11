@@ -76,6 +76,12 @@ class DashboardReadModelTests(unittest.TestCase):
             ),
         )
 
+    def test_bucket_sort_rank_orders_apply_now_above_watch_above_ignore(self):
+        from grant_radar.dashboard import BUCKET_SORT_RANK
+        self.assertEqual(BUCKET_SORT_RANK["Apply now"], 3)
+        self.assertEqual(BUCKET_SORT_RANK["Watch"], 2)
+        self.assertEqual(BUCKET_SORT_RANK["Ignore"], 1)
+
     def test_snapshot_reads_dossier_with_opportunity_and_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = initialized_paths(tmpdir)

@@ -32,6 +32,11 @@ SCORE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("risk_penalty", "Risk Pen", "risk_penalty"),
     ("confidence_score", "Confidence", "confidence_score"),
 )
+BUCKET_SORT_RANK: dict[str, int] = {
+    "Apply now": 3,
+    "Watch": 2,
+    "Ignore": 1,
+}
 
 
 class DashboardDataError(ValueError):
