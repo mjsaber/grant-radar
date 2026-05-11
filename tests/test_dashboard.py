@@ -82,6 +82,21 @@ class DashboardReadModelTests(unittest.TestCase):
         self.assertEqual(BUCKET_SORT_RANK["Watch"], 2)
         self.assertEqual(BUCKET_SORT_RANK["Ignore"], 1)
 
+    def test_format_close_date_returns_dash_for_none_and_iso_slice_otherwise(self):
+        from grant_radar.dashboard import format_close_date
+        self.assertEqual(format_close_date(None), "—")
+        self.assertEqual(format_close_date(""), "—")
+        self.assertEqual(format_close_date("2026-08-15"), "2026-08-15")
+        self.assertEqual(format_close_date("2026-08-15T00:00:00Z"), "2026-08-15")
+
+    def test_close_date_sort_key_flags_null_and_unparseable(self):
+        from grant_radar.dashboard import close_date_sort_key
+        self.assertEqual(close_date_sort_key(None), ("", "1"))
+        self.assertEqual(close_date_sort_key(""), ("", "1"))
+        self.assertEqual(close_date_sort_key("not-a-date"), ("", "1"))
+        self.assertEqual(close_date_sort_key("2026-08-15"), ("2026-08-15", "0"))
+        self.assertEqual(close_date_sort_key("2026-08-15T00:00:00Z"), ("2026-08-15", "0"))
+
     def test_snapshot_reads_dossier_with_opportunity_and_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = initialized_paths(tmpdir)

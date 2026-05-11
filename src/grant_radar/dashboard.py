@@ -1,4 +1,5 @@
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
@@ -101,6 +102,27 @@ class DashboardSnapshot:
     raw_fetched_at_min: str | None
     raw_fetched_at_max: str | None
     profile_missing: bool
+
+
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def format_close_date(value: str | None) -> str:
+    if not value:
+        return "—"
+    candidate = value[:10]
+    if ISO_DATE_RE.match(candidate):
+        return candidate
+    return value
+
+
+def close_date_sort_key(value: str | None) -> tuple[str, str]:
+    if not value:
+        return ("", "1")
+    candidate = value[:10]
+    if ISO_DATE_RE.match(candidate):
+        return (candidate, "0")
+    return ("", "1")
 
 
 def utc_now_timestamp() -> str:
