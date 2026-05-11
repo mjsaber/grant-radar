@@ -623,11 +623,8 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
         f'<option value="{html_text(agency)}">{html_text(agency)} ({count})</option>'
         for agency, count in snapshot.agency_counts.items()
     )
-    sort_options = "".join(
-        f'<option value="{html_text(column)}" '
-        f'{"selected" if column == snapshot.sort_by else ""}>{html_text(column)}</option>'
-        for column in sorted(DASHBOARD_SORT_COLUMNS)
-    )
+    thead = render_dashboard_thead()
+    initial_sort_key = snapshot.sort_by.replace("_", "-")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -729,11 +726,6 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
     </section>
     {empty_state}
     <div class="controls" aria-label="Dashboard controls">
-      <label>Sort
-        <select id="sortBy" onchange="sortDashboard()">
-          {sort_options}
-        </select>
-      </label>
       <label>Track
         <select id="trackFilter" onchange="filterDashboard()">
           <option value="all">all</option>
@@ -756,21 +748,12 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
     </div>
     <main class="layout">
       <section class="card" aria-label="Opportunity list">
-        <table id="dashboardTable">
-          <thead>
-            <tr>
-              <th>Bucket</th>
-              <th>Opportunity</th>
-              <th>total_score</th>
-              <th>Module Scores</th>
-              <th>Caveat</th>
-              <th>confidence_score</th>
-              <th>Official</th>
-              <th>Detail</th>
-            </tr>
-          </thead>
-          <tbody>{rows}</tbody>
-        </table>
+        <div class="table-scroll">
+          <table id="dashboardTable" data-initial-sort="{initial_sort_key}">
+            {thead}
+            <tbody>{rows}</tbody>
+          </table>
+        </div>
       </section>
       <aside class="dossier-stack" aria-label="Dossier details">{details}</aside>
     </main>

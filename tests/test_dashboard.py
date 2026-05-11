@@ -449,6 +449,38 @@ class DashboardRowRenderTests(unittest.TestCase):
             self.assertIn(key, html)
 
 
+class DashboardHtmlWiringTests(unittest.TestCase):
+    def _snapshot(self, sort_by="total_score"):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+            return load_dashboard_snapshot(
+                paths,
+                sort_by=sort_by,
+                generated_at="2026-05-01T12:00:00Z",
+            )
+
+    def test_html_uses_render_dashboard_thead(self):
+        snapshot = self._snapshot()
+        html = render_dashboard_html(snapshot)
+        self.assertIn('data-sort-key="close-date"', html)
+        self.assertIn('data-sort-key="total-score"', html)
+        self.assertIn('data-sort-key="bucket"', html)
+
+    def test_html_drops_sort_dropdown_markup(self):
+        snapshot = self._snapshot()
+        html = render_dashboard_html(snapshot)
+        self.assertNotIn('id="sortBy"', html)
+        self.assertNotIn('<label>Sort', html)
+        self.assertNotIn('onchange="sortDashboard()"', html)
+
+    def test_html_sets_data_initial_sort_on_table_from_snapshot_sort_by(self):
+        snapshot = self._snapshot(sort_by="scientific_fit_score")
+        html = render_dashboard_html(snapshot)
+        self.assertIn('id="dashboardTable"', html)
+        self.assertIn('data-initial-sort="scientific-fit-score"', html)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:
