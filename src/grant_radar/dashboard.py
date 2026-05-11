@@ -759,35 +759,81 @@ def render_dashboard_html(snapshot: DashboardSnapshot) -> str:
     </main>
   </div>
   <script>
-    function scoreFromRow(row, key) {{
-      if (key === 'total_score') {{
-        return Number(row.children[2].textContent) || 0;
-      }}
-      const label = Array.from(row.querySelectorAll('.score-pill')).find(function(node) {{
-        return node.textContent.indexOf(key) !== -1;
-      }});
-      if (!label) return 0;
-      return Number(label.querySelector('strong').textContent) || 0;
+    function datasetKey(sortKey) {{
+      return 'sort' + sortKey.split('-').map(function(p) {{
+        return p.charAt(0).toUpperCase() + p.slice(1);
+      }}).join('');
     }}
-    function sortDashboard() {{
-      const key = document.getElementById('sortBy').value;
-      const tbody = document.querySelector('#dashboardTable tbody');
-      const rows = Array.from(tbody.querySelectorAll('tr'));
-      rows.sort(function(a, b) {{ return scoreFromRow(b, key) - scoreFromRow(a, key); }});
+    function compareRows(a, b, attr, type, direction) {{
+      var aNull = a.dataset[attr + 'Null'] === '1';
+      var bNull = b.dataset[attr + 'Null'] === '1';
+      if (aNull && bNull) return 0;
+      if (aNull) return 1;
+      if (bNull) return -1;
+      var av = a.dataset[attr];
+      var bv = b.dataset[attr];
+      var cmp;
+      if (type === 'number') {{
+        cmp = parseFloat(av) - parseFloat(bv);
+      }} else {{
+        cmp = av < bv ? -1 : av > bv ? 1 : 0;
+      }}
+      return direction === 'descending' ? -cmp : cmp;
+    }}
+    function applySort(key, direction) {{
+      var table = document.getElementById('dashboardTable');
+      if (!table) return;
+      var headers = table.querySelectorAll('th.sortable-header');
+      var activeTh = null;
+      headers.forEach(function(th) {{
+        var indicator = th.querySelector('.sort-indicator');
+        if (th.dataset.sortKey === key) {{
+          th.setAttribute('aria-sort', direction);
+          if (indicator) indicator.textContent = direction === 'descending' ? '▼' : '▲';
+          activeTh = th;
+        }} else {{
+          th.setAttribute('aria-sort', 'none');
+          if (indicator) indicator.textContent = '▾';
+        }}
+      }});
+      if (!activeTh) return;
+      var type = activeTh.dataset.sortType;
+      var attr = datasetKey(key);
+      var tbody = table.querySelector('tbody');
+      var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+      rows.sort(function(a, b) {{
+        return compareRows(a, b, attr, type, direction);
+      }});
       rows.forEach(function(row) {{ tbody.appendChild(row); }});
     }}
+    function initDashboardSort() {{
+      var table = document.getElementById('dashboardTable');
+      if (!table) return;
+      var initialKey = table.dataset.initialSort || 'total-score';
+      table.querySelectorAll('th.sortable-header').forEach(function(th) {{
+        var button = th.querySelector('.sort-button');
+        if (!button) return;
+        button.addEventListener('click', function() {{
+          var current = th.getAttribute('aria-sort');
+          var direction = current === 'descending' ? 'ascending' : 'descending';
+          applySort(th.dataset.sortKey, direction);
+        }});
+      }});
+      applySort(initialKey, 'descending');
+    }}
     function filterDashboard() {{
-      const track = document.getElementById('trackFilter').value;
-      const bucket = document.getElementById('bucketFilter').value;
-      const agency = document.getElementById('agencyFilter').value;
+      var track = document.getElementById('trackFilter').value;
+      var bucket = document.getElementById('bucketFilter').value;
+      var agency = document.getElementById('agencyFilter').value;
       document.querySelectorAll('#dashboardTable tbody tr').forEach(function(row) {{
-        const visible =
+        var visible =
           (track === 'all' || row.dataset.track === track) &&
           (bucket === 'all' || row.dataset.bucket === bucket) &&
           (agency === 'all' || row.dataset.agency === agency);
         row.style.display = visible ? '' : 'none';
       }});
     }}
+    document.addEventListener('DOMContentLoaded', initDashboardSort);
   </script>
 </body>
 </html>"""

@@ -481,6 +481,34 @@ class DashboardHtmlWiringTests(unittest.TestCase):
         self.assertIn('data-initial-sort="scientific-fit-score"', html)
 
 
+class DashboardSortJsTests(unittest.TestCase):
+    def _html(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(paths)
+            snapshot = load_dashboard_snapshot(paths, generated_at="2026-05-01T12:00:00Z")
+        return render_dashboard_html(snapshot)
+
+    def test_html_contains_new_sort_js_functions(self):
+        html = self._html()
+        self.assertIn("function initDashboardSort", html)
+        self.assertIn("function applySort", html)
+
+    def test_html_drops_old_sort_js(self):
+        html = self._html()
+        self.assertNotIn("function sortDashboard", html)
+        self.assertNotIn("function scoreFromRow", html)
+
+    def test_html_keeps_filter_js(self):
+        html = self._html()
+        self.assertIn("function filterDashboard", html)
+
+    def test_html_registers_init_on_dom_ready(self):
+        html = self._html()
+        self.assertIn("DOMContentLoaded", html)
+        self.assertIn("initDashboardSort", html)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:
