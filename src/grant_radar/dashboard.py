@@ -500,6 +500,29 @@ def render_dossier_detail(dossier: DashboardDossier, index: int) -> str:
     """
 
 
+def format_sort_score(value: float) -> str:
+    return f"{value:.4f}"
+
+
+def build_row_sort_attrs(dossier: DashboardDossier) -> str:
+    bucket_rank = BUCKET_SORT_RANK.get(dossier.bucket, 0)
+    title_key = dossier.title.casefold()
+    close_value, close_null = close_date_sort_key(dossier.close_date)
+    caveat_flag = "1" if dossier.eligibility_caveats else "0"
+    parts: list[str] = [
+        f'data-sort-bucket="{bucket_rank}"',
+        f'data-sort-opportunity="{html_text(title_key)}"',
+        f'data-sort-close-date="{html_text(close_value)}"',
+        f'data-sort-close-date-null="{close_null}"',
+    ]
+    for column_name, _, _ in SCORE_COLUMNS:
+        key = column_name.replace("_", "-")
+        value = format_sort_score(getattr(dossier, column_name))
+        parts.append(f'data-sort-{key}="{value}"')
+    parts.append(f'data-sort-caveat="{caveat_flag}"')
+    return " ".join(parts)
+
+
 def render_sortable_th(
     key: str,
     type_: str,

@@ -325,6 +325,56 @@ class DashboardTheadTests(unittest.TestCase):
         self.assertNotIn('translate="no"', opportunity_th_html)
 
 
+class DashboardRowSortAttrsTests(unittest.TestCase):
+    def _dossier(self, **overrides):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(
+                paths,
+                opportunity=live_opportunity(
+                    title="Sample title for sort",
+                    close_date=overrides.get("close_date", "2026-08-15"),
+                    source_record_id=overrides.get("source_record_id", "opp-sort"),
+                    parsed_fields_hash=overrides.get("parsed_fields_hash", "f" * 64),
+                ),
+                raw=raw_record(source_record_id=overrides.get("source_record_id", "opp-sort")),
+                dossier_overrides={k: v for k, v in overrides.items() if k in {
+                    "bucket", "total_score", "scientific_fit_score",
+                    "historical_precedent_score", "eligibility_mechanism_score",
+                    "strategic_value_score", "deadline_effort_score",
+                    "risk_penalty", "confidence_score",
+                    "eligibility_caveats_json",
+                }},
+            )
+            snapshot = load_dashboard_snapshot(paths)
+        return snapshot.dossiers[0]
+
+    def test_build_row_sort_attrs_includes_all_sortable_dimensions(self):
+        from grant_radar.dashboard import build_row_sort_attrs
+        dossier = self._dossier(bucket="Apply now", close_date="2026-08-15")
+        attrs = build_row_sort_attrs(dossier)
+        self.assertIn('data-sort-bucket="3"', attrs)
+        self.assertIn('data-sort-opportunity="sample title for sort"', attrs)
+        self.assertIn('data-sort-close-date="2026-08-15"', attrs)
+        self.assertIn('data-sort-close-date-null="0"', attrs)
+        self.assertIn('data-sort-total-score=', attrs)
+        self.assertIn('data-sort-scientific-fit-score=', attrs)
+        self.assertIn('data-sort-historical-precedent-score=', attrs)
+        self.assertIn('data-sort-eligibility-mechanism-score=', attrs)
+        self.assertIn('data-sort-strategic-value-score=', attrs)
+        self.assertIn('data-sort-deadline-effort-score=', attrs)
+        self.assertIn('data-sort-risk-penalty=', attrs)
+        self.assertIn('data-sort-confidence-score=', attrs)
+        self.assertIn('data-sort-caveat=', attrs)
+
+    def test_build_row_sort_attrs_marks_null_close_date(self):
+        from grant_radar.dashboard import build_row_sort_attrs
+        dossier = self._dossier(close_date=None)
+        attrs = build_row_sort_attrs(dossier)
+        self.assertIn('data-sort-close-date=""', attrs)
+        self.assertIn('data-sort-close-date-null="1"', attrs)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:
