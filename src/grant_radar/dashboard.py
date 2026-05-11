@@ -565,19 +565,25 @@ def render_dossier_row(dossier: DashboardDossier, index: int) -> str:
     agency = dossier.agency or "Unknown"
     mechanism = dossier.mechanism or "Unknown mechanism"
     caveat = "Yes" if dossier.eligibility_caveats else "No"
+    close_display = format_close_date(dossier.close_date)
+    sort_attrs = build_row_sort_attrs(dossier)
+    score_cells = "".join(
+        f'<td class="score-cell">{score_value(getattr(dossier, name))}</td>'
+        for name, _, _ in SCORE_COLUMNS
+    )
     return f"""
     <tr data-track="{html_text(dossier.track)}"
         data-bucket="{html_text(dossier.bucket)}"
-        data-agency="{html_text(agency)}">
+        data-agency="{html_text(agency)}"
+        {sort_attrs}>
       <td><span class="bucket-label">{html_text(dossier.bucket)}</span></td>
-      <td>
+      <td class="opportunity-cell">
         <strong>{html_text(dossier.title)}</strong>
-        <div class="muted">{html_text(dossier.track)} · {html_text(agency)} · {html_text(mechanism)} · close {html_text(dossier.close_date or "unknown")}</div>
+        <div class="muted">{html_text(dossier.track)} · {html_text(agency)} · {html_text(mechanism)}</div>
       </td>
-      <td data-score="total_score">{score_value(dossier.total_score)}</td>
-      <td class="compact-scores">{render_score_grid(dossier)}</td>
+      <td class="close-date-cell">{html_text(close_display)}</td>
+      {score_cells}
       <td>{html_text(caveat)}</td>
-      <td>{score_value(dossier.confidence_score)}</td>
       <td>{external_link(dossier.official_opportunity_link, "Open")}</td>
       <td><a href="#dossier-{index}">Dossier</a></td>
     </tr>

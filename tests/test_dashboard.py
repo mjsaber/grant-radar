@@ -375,6 +375,80 @@ class DashboardRowSortAttrsTests(unittest.TestCase):
         self.assertIn('data-sort-close-date-null="1"', attrs)
 
 
+class DashboardRowRenderTests(unittest.TestCase):
+    def _snapshot_with_dossier(self, **overrides):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = initialized_paths(tmpdir)
+            insert_dossier(
+                paths,
+                opportunity=live_opportunity(
+                    title="Very Long Opportunity Title For Wrapping",
+                    close_date=overrides.get("close_date", "2026-08-15"),
+                    source_record_id="opp-row",
+                    parsed_fields_hash="a" * 64,
+                ),
+                raw=raw_record(source_record_id="opp-row"),
+            )
+            return load_dashboard_snapshot(paths, generated_at="2026-05-01T12:00:00Z")
+
+    def test_row_emits_close_date_cell_with_iso_format(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier(close_date="2026-08-15")
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        self.assertIn('<td class="close-date-cell">2026-08-15</td>', html)
+
+    def test_row_close_date_cell_shows_dash_when_null(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier(close_date=None)
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        self.assertIn('<td class="close-date-cell">—</td>', html)
+        self.assertIn('data-sort-close-date-null="1"', html)
+
+    def test_row_emits_eight_score_cells_with_score_cell_class(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier()
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        self.assertEqual(html.count('class="score-cell"'), 8)
+
+    def test_row_drops_score_grid_block_from_tbody(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier()
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        self.assertNotIn('class="compact-scores"', html)
+        self.assertNotIn('class="score-grid"', html)
+
+    def test_row_opportunity_subline_does_not_mention_close(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier()
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        # The sub-line is the muted div inside the opportunity cell.
+        muted_start = html.find('<div class="muted">')
+        muted_end = html.find('</div>', muted_start)
+        muted = html[muted_start:muted_end]
+        self.assertNotIn("close", muted)
+
+    def test_row_carries_data_sort_attributes(self):
+        from grant_radar.dashboard import render_dossier_row
+        snapshot = self._snapshot_with_dossier()
+        html = render_dossier_row(snapshot.dossiers[0], 0)
+        for key in (
+            "data-sort-bucket",
+            "data-sort-opportunity",
+            "data-sort-close-date",
+            "data-sort-close-date-null",
+            "data-sort-total-score",
+            "data-sort-scientific-fit-score",
+            "data-sort-historical-precedent-score",
+            "data-sort-eligibility-mechanism-score",
+            "data-sort-strategic-value-score",
+            "data-sort-deadline-effort-score",
+            "data-sort-risk-penalty",
+            "data-sort-confidence-score",
+            "data-sort-caveat",
+        ):
+            self.assertIn(key, html)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:
