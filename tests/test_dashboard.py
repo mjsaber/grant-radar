@@ -257,6 +257,72 @@ class DashboardReadModelTests(unittest.TestCase):
         self.assertFalse(paths.database_path.exists())
 
 
+class DashboardTheadTests(unittest.TestCase):
+    def test_sortable_th_contains_button_and_aria_sort_none_by_default(self):
+        from grant_radar.dashboard import render_sortable_th
+        html = render_sortable_th("total-score", "number", "Total", "total_score", code_token=True)
+        self.assertIn('<th', html)
+        self.assertIn('data-sort-key="total-score"', html)
+        self.assertIn('data-sort-type="number"', html)
+        self.assertIn('aria-sort="none"', html)
+        self.assertIn('<button type="button"', html)
+        self.assertIn('title="total_score"', html)
+        self.assertIn('translate="no"', html)
+        self.assertIn('<span class="sort-label"', html)
+        self.assertIn('Total', html)
+        self.assertIn('<span class="sort-indicator" aria-hidden="true"', html)
+
+    def test_sortable_th_omits_translate_no_for_non_code_token_headers(self):
+        from grant_radar.dashboard import render_sortable_th
+        html = render_sortable_th("bucket", "string", "Bucket", "Bucket")
+        self.assertNotIn('translate="no"', html)
+
+    def test_render_dashboard_thead_emits_14_columns_in_documented_order(self):
+        from grant_radar.dashboard import render_dashboard_thead
+        html = render_dashboard_thead()
+        # Sortable column labels appear in order
+        ordered_labels = [
+            "Bucket", "Opportunity", "Close Date",
+            "Total", "Sci Fit", "Hist Prec", "Elig Mech",
+            "Strat Val", "Dead Eff", "Risk Pen", "Confidence",
+            "Caveat", "Official", "Detail",
+        ]
+        last_index = -1
+        for label in ordered_labels:
+            index = html.find(f">{label}<")
+            self.assertGreater(
+                index, last_index,
+                f"label {label!r} missing or out of order in <thead>",
+            )
+            last_index = index
+        # Exactly 14 <th> cells
+        self.assertEqual(html.count("<th"), 14)
+        # 12 sortable, 2 non-sortable
+        self.assertEqual(html.count("data-sort-key="), 12)
+        self.assertEqual(html.count('<button type="button"'), 12)
+        # Close Date is a date type
+        self.assertIn('data-sort-key="close-date"', html)
+        self.assertIn('data-sort-type="date"', html)
+        # Official and Detail are non-sortable
+        self.assertNotIn('data-sort-key="official"', html)
+        self.assertNotIn('data-sort-key="detail"', html)
+
+    def test_render_dashboard_thead_score_headers_have_translate_no(self):
+        from grant_radar.dashboard import render_dashboard_thead
+        html = render_dashboard_thead()
+        # Each score-column button is translate="no". Check one representative score header.
+        # The Confidence button must be translate="no" (code-token tooltip).
+        confidence_th_start = html.find('data-sort-key="confidence-score"')
+        confidence_th_end = html.find("</th>", confidence_th_start)
+        confidence_th_html = html[confidence_th_start:confidence_th_end]
+        self.assertIn('translate="no"', confidence_th_html)
+        # The Opportunity button is NOT translate="no"
+        opportunity_th_start = html.find('data-sort-key="opportunity"')
+        opportunity_th_end = html.find("</th>", opportunity_th_start)
+        opportunity_th_html = html[opportunity_th_start:opportunity_th_end]
+        self.assertNotIn('translate="no"', opportunity_th_html)
+
+
 class DashboardRendererTests(unittest.TestCase):
     def test_render_html_contains_counts_scores_links_and_dossier_content(self):
         with tempfile.TemporaryDirectory() as tmpdir:

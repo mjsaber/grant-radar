@@ -500,6 +500,44 @@ def render_dossier_detail(dossier: DashboardDossier, index: int) -> str:
     """
 
 
+def render_sortable_th(
+    key: str,
+    type_: str,
+    short_label: str,
+    full_label: str,
+    *,
+    code_token: bool = False,
+) -> str:
+    no_translate = ' translate="no"' if code_token else ""
+    return (
+        f'<th class="sortable-header" data-sort-key="{key}" '
+        f'data-sort-type="{type_}" aria-sort="none">'
+        f'<button type="button" class="sort-button" '
+        f'title="{html_text(full_label)}"{no_translate}>'
+        f'<span class="sort-label">{html_text(short_label)}</span>'
+        f'<span class="sort-indicator" aria-hidden="true">▾</span>'
+        f"</button>"
+        f"</th>"
+    )
+
+
+def render_dashboard_thead() -> str:
+    parts: list[str] = ["<tr>"]
+    parts.append(render_sortable_th("bucket", "string", "Bucket", "Bucket"))
+    parts.append(render_sortable_th("opportunity", "string", "Opportunity", "Opportunity title"))
+    parts.append(render_sortable_th("close-date", "date", "Close Date", "Close date (YYYY-MM-DD)"))
+    for column_name, short_label, full_label in SCORE_COLUMNS:
+        key = column_name.replace("_", "-")
+        parts.append(
+            render_sortable_th(key, "number", short_label, full_label, code_token=True)
+        )
+    parts.append(render_sortable_th("caveat", "number", "Caveat", "Eligibility caveat present"))
+    parts.append("<th>Official</th>")
+    parts.append("<th>Detail</th>")
+    parts.append("</tr>")
+    return "".join(parts)
+
+
 def render_dossier_row(dossier: DashboardDossier, index: int) -> str:
     agency = dossier.agency or "Unknown"
     mechanism = dossier.mechanism or "Unknown mechanism"
