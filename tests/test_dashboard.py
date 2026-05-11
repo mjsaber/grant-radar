@@ -60,6 +60,22 @@ class DashboardReadModelTests(unittest.TestCase):
             },
         )
 
+    def test_score_columns_define_display_order_and_labels(self):
+        from grant_radar.dashboard import SCORE_COLUMNS
+        self.assertEqual(
+            SCORE_COLUMNS,
+            (
+                ("total_score", "Total", "total_score"),
+                ("scientific_fit_score", "Sci Fit", "scientific_fit_score"),
+                ("historical_precedent_score", "Hist Prec", "historical_precedent_score"),
+                ("eligibility_mechanism_score", "Elig Mech", "eligibility_mechanism_score"),
+                ("strategic_value_score", "Strat Val", "strategic_value_score"),
+                ("deadline_effort_score", "Dead Eff", "deadline_effort_score"),
+                ("risk_penalty", "Risk Pen", "risk_penalty"),
+                ("confidence_score", "Confidence", "confidence_score"),
+            ),
+        )
+
     def test_snapshot_reads_dossier_with_opportunity_and_source_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             paths = initialized_paths(tmpdir)

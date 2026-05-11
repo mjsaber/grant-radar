@@ -22,6 +22,16 @@ DASHBOARD_SORT_COLUMNS = {
 }
 DASHBOARD_BUCKETS = ("Apply now", "Watch", "Ignore")
 DASHBOARD_TRACKS = ("academic", "startup")
+SCORE_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("total_score", "Total", "total_score"),
+    ("scientific_fit_score", "Sci Fit", "scientific_fit_score"),
+    ("historical_precedent_score", "Hist Prec", "historical_precedent_score"),
+    ("eligibility_mechanism_score", "Elig Mech", "eligibility_mechanism_score"),
+    ("strategic_value_score", "Strat Val", "strategic_value_score"),
+    ("deadline_effort_score", "Dead Eff", "deadline_effort_score"),
+    ("risk_penalty", "Risk Pen", "risk_penalty"),
+    ("confidence_score", "Confidence", "confidence_score"),
+)
 
 
 class DashboardDataError(ValueError):
