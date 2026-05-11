@@ -522,7 +522,7 @@ def render_sortable_th(
 
 
 def render_dashboard_thead() -> str:
-    parts: list[str] = ["<tr>"]
+    parts: list[str] = ["<thead><tr>"]
     parts.append(render_sortable_th("bucket", "string", "Bucket", "Bucket"))
     parts.append(render_sortable_th("opportunity", "string", "Opportunity", "Opportunity title"))
     parts.append(render_sortable_th("close-date", "date", "Close Date", "Close date (YYYY-MM-DD)"))
@@ -534,7 +534,7 @@ def render_dashboard_thead() -> str:
     parts.append(render_sortable_th("caveat", "number", "Caveat", "Eligibility caveat present"))
     parts.append("<th>Official</th>")
     parts.append("<th>Detail</th>")
-    parts.append("</tr>")
+    parts.append("</tr></thead>")
     return "".join(parts)
 
 

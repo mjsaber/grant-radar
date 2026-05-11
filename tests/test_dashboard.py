@@ -296,7 +296,9 @@ class DashboardTheadTests(unittest.TestCase):
             )
             last_index = index
         # Exactly 14 <th> cells
-        self.assertEqual(html.count("<th"), 14)
+        self.assertEqual(html.count("<th>") + html.count("<th "), 14)
+        # Wrapped in <thead>...</thead>
+        self.assertTrue(html.startswith("<thead>") and html.endswith("</thead>"))
         # 12 sortable, 2 non-sortable
         self.assertEqual(html.count("data-sort-key="), 12)
         self.assertEqual(html.count('<button type="button"'), 12)
