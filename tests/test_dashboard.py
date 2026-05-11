@@ -572,7 +572,8 @@ class DashboardRendererTests(unittest.TestCase):
         self.assertIn("https://reporter.nih.gov/search/12345", html)
         self.assertIn("deer-wiki/topics/cns-delivery.md", html)
         self.assertIn("Watch: confirm eligibility and monitor deadline.", html)
-        self.assertIn("function sortDashboard", html)
+        self.assertIn("function initDashboardSort", html)
+        self.assertIn("function applySort", html)
         self.assertIn("function filterDashboard", html)
 
     def test_render_html_escapes_database_text_and_does_not_inline_raw_html(self):
